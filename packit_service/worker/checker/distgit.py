@@ -36,13 +36,15 @@ logger = logging.getLogger(__name__)
 class LabelsOnDistgitPR(Checker, GetDistGitPullRequestMixin):
     """Verifies that state of labels on the PR matches the configuration.
 
-    The check passes also if the event is not a `pagure.push.Commit`,
+    The check passes also if the event is not a `pagure.push.Commit` / `forgejo.push.Commit`,
     or if labels are not defined in the configuration."""
 
     def pre_check(self) -> bool:
-        if self.data.event_type not in (pagure.push.Commit.event_type(),) or not (
-            self.job_config.require.label.present or self.job_config.require.label.absent
-        ):
+        # TODO: remove Pagure-related code after the dist-git migration
+        if self.data.event_type not in (
+            forgejo.push.Commit.event_type(),
+            pagure.push.Commit.event_type(),
+        ) or not (self.job_config.require.label.present or self.job_config.require.label.absent):
             return True
 
         return pr_labels_match_configuration(
@@ -55,11 +57,13 @@ class LabelsOnDistgitPR(Checker, GetDistGitPullRequestMixin):
 class PermissionOnDistgit(Checker, GetDistGitPullRequestMixin):
     """Verifies that author of given event has permissions for the workflow.
 
-    If the check fails for `pagure.pr.Comment` event, a notification is posted
-    in the same thread."""
+    If the check fails for a `forgejo.pr.Comment` or `pagure.pr.Comment` event,
+    a notification is posted in the same thread."""
 
     def pre_check(self) -> bool:
+        # TODO: remove Pagure-related code after the dist-git migration
         if self.data.event_type in (
+            forgejo.push.Commit.event_type(),
             pagure.push.Commit.event_type(),
             koji.tag.Build.event_type(),
         ) and self.data.git_ref not in (
@@ -75,7 +79,11 @@ class PermissionOnDistgit(Checker, GetDistGitPullRequestMixin):
             )
             return False
 
-        if self.data.event_type in (pagure.push.Commit.event_type(),):
+        # TODO: remove Pagure-related code after the dist-git migration
+        if self.data.event_type in (
+            forgejo.push.Commit.event_type(),
+            pagure.push.Commit.event_type(),
+        ):
             if self.pull_request:
                 pr_author = self.get_pr_author()
                 logger.debug(f"PR author: {pr_author}")
@@ -107,7 +115,12 @@ class PermissionOnDistgit(Checker, GetDistGitPullRequestMixin):
                         f"configuration: {self.job_config.allowed_committers}.",
                     )
                     return False
-        elif self.data.event_type in (pagure.pr.Comment.event_type(),):
+
+        # TODO: remove Pagure-related code after the dist-git migration
+        elif self.data.event_type in (
+            forgejo.pr.Comment.event_type(),
+            pagure.pr.Comment.event_type(),
+        ):
             comment = self.data.event_dict.get("comment", "")
             commands = get_packit_commands_from_comment(
                 comment,
