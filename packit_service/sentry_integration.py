@@ -86,8 +86,7 @@ def configure_sentry(
         # Do not report crawlers sending requests with wrong method.
         ignore_errors=["MethodNotAllowed"],
     )
-    with sentry_sdk.configure_scope() as scope:
-        scope.set_tag("runner-type", runner_type)
+    sentry_sdk.set_tag("runner-type", runner_type)
 
 
 def send_to_sentry(ex):
@@ -111,5 +110,5 @@ def push_scope_to_sentry():
 
         yield SentryMocker()
     else:
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             yield scope
