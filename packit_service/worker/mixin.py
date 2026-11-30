@@ -257,6 +257,9 @@ class PackitAPIWithUpstreamMixin(PackitAPIProtocol):
                 dist_git_clone_path=Path(self.service_config.command_handler_work_dir)
                 / SANDCASTLE_DG_REPO_DIR,
                 non_git_upstream=self.non_git_upstream,
+                # the full config is needed to tell which downstream jobs
+                # will run automatically after the created PR is merged
+                full_package_config=self.package_config,
             )
         return self._packit_api
 
