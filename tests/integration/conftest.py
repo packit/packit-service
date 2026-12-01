@@ -231,6 +231,7 @@ def downstream_push_workflows_db_mocks():
         project_url: str,
         package_namespace: str = "rpms",
         commit_sha: str = "po9j0813roafumnji90063290324jfa8rmfp0112",
+        branch: str = "main",
     ):
         db_project_object = flexmock(
             id=9,
@@ -249,7 +250,7 @@ def downstream_push_workflows_db_mocks():
             commit_sha=commit_sha,
         ).and_return(flexmock(type=ProjectEventModelType.branch_push, event_id=9))
         flexmock(GitBranchModel).should_receive("get_or_create").with_args(
-            branch_name="main",
+            branch_name=branch,
             namespace=package_namespace,
             repo_name=package_name,
             project_url=project_url,
@@ -267,7 +268,8 @@ def bodhi_update_target_mocks():
     """Fixture factory for bodhi update group and target model mocks.
     Can be used for both regular and sidetag bodhi updates."""
 
-    def _setup(target: str, nvr: str, sidetag: Optional[str] = None):
+    def _setup(target: str, nvr: str, include_sidetag: bool = True, sidetag: Optional[str] = None):
+
         group_model = flexmock(
             id=23,
             grouped_targets=[
@@ -286,6 +288,15 @@ def bodhi_update_target_mocks():
         )
         flexmock(BodhiUpdateGroupModel).should_receive("create").and_return(group_model)
 
+        kwargs = {
+            "target": target,
+            "koji_nvrs": nvr,
+            "status": "queued",
+            "bodhi_update_group": group_model,
+        }
+        if include_sidetag:
+            kwargs["sidetag"] = sidetag
+
         if sidetag:
             flexmock(BodhiUpdateTargetModel).should_receive(
                 "get_last_successful_by_sidetag",
@@ -294,13 +305,7 @@ def bodhi_update_target_mocks():
         flexmock(BodhiUpdateTargetModel).should_receive(
             "get_all_successful_or_in_progress_by_nvrs",
         ).with_args(nvr).and_return(set())
-        flexmock(BodhiUpdateTargetModel).should_receive("create").with_args(
-            target=target,
-            koji_nvrs=nvr,
-            sidetag=sidetag,
-            status="queued",
-            bodhi_update_group=group_model,
-        ).and_return()
+        flexmock(BodhiUpdateTargetModel).should_receive("create").with_args(**kwargs).and_return()
         return group_model
 
     return _setup
@@ -465,6 +470,33 @@ def koji_tag_request_mocks():
 
 
 @pytest.fixture
+def untracked_koji_build_completed_event_db_mocks():
+    """
+    Fixture factory for Koji target model mocks of a completed Koji build previously
+    untracked by Packit. Used by Bodhi update tests where the job is based on
+    a completed Koji build event.
+    """
+
+    def _setup(commit_sha: str):
+        # mock the model representing one Koji build for a particular target (branch)
+        run_model_flexmock = flexmock()
+        flexmock(KojiBuildTargetModel).should_receive("get_by_task_id").with_args(
+            task_id=79721403,
+        ).and_return(None)
+
+        flexmock(KojiBuildTargetModel).should_receive("create").with_args(
+            build_id="1864700",
+            commit_sha=commit_sha,
+            web_url="https://koji.fedoraproject.org/koji/taskinfo?taskID=79721403",
+            target="noarch",
+            status="COMPLETE",
+            run_model=run_model_flexmock,
+        ).and_return(flexmock(get_project_event_object=lambda: run_model_flexmock))
+
+    return _setup
+
+
+@pytest.fixture
 def bodhi_update_pagure_project():
     """Fixture factory for pagure project mocks in bodhi update tests.
     Can be used for both regular and sidetag bodhi updates."""
@@ -583,9 +615,10 @@ def distgit_forgejo_project():
 
         project_mock.service = forgejo_service
 
-        project_url = (
-            f"https://forgejo-src.stg.fedoraproject.org/{package_namespace}/{package_name}"
-        )
+        project_urls = [
+            f"https://forgejo-src.stg.fedoraproject.org/{package_namespace}/{package_name}",
+            f"https://src.fedoraproject.org/{package_namespace}/{package_name}",
+        ]
 
         def get_forgejo_project(
             *,
@@ -593,7 +626,7 @@ def distgit_forgejo_project():
             required: bool = True,
             get_project_kwargs: Optional[dict] = None,
         ):
-            assert url == project_url
+            assert url in project_urls
             return project_mock
 
         flexmock(ServiceConfig).should_receive("get_project").replace_with(get_forgejo_project)
@@ -606,7 +639,7 @@ def distgit_forgejo_project():
 @pytest.fixture
 def issue_repository():
     """
-    Fixture factory for an issue repository used by Koji build tests.
+    Fixture factory for an issue repository used by Koji build and Bodhi update tests.
     """
 
     def _setup(

@@ -15,6 +15,7 @@ from packit.config import JobConfigTriggerType
 from packit.exceptions import PackitException
 from packit.local_project import LocalProject
 from packit.utils.koji_helper import KojiHelper
+from yaml import safe_dump
 
 from packit_service.config import ServiceConfig
 from packit_service.constants import DEFAULT_RETRY_LIMIT
@@ -1253,3 +1254,125 @@ def test_bodhi_update_from_sidetag(
     )
 
     assert first_dict_value(results["job"])["success"]
+
+
+def test_bodhi_update_for_unknown_koji_build_failed_issue_comment_forgejo(
+    koji_build_completed_old_format,
+    distgit_forgejo_project,
+    issue_repository,
+    downstream_push_workflows_db_mocks,
+    bodhi_update_target_mocks,
+    untracked_koji_build_completed_event_db_mocks,
+):
+    """
+    Tests error reporting to the configured issue repository upon an unexpected
+    error when Packit attempts to create an update in Bodhi. The workflow in this
+    test is triggered by a Koji build completed event.
+
+    It is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_bodhi_update_for_unknown_koji_build_failed_issue_comment()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the Koji event
+        and parses it to create a koji.result.Build instance.
+
+    2.  SteveJobs.process_jobs() parses the event and a ProjectEventModel
+        instance is resolved for the Koji event.
+
+        The appropriate handlers are selected based on the user's
+        package configuration file: CreateBodhiUpdateHandler and KojiBuildReportHandler.
+
+    3.  CreateBodhiUpdateHandler creates a BodhiUpdateGroupModel containing
+        one BodhiUpdateTargetModel for the Koji build's dist-git branch.
+
+        It proceeds to call PackitAPI.create_update() to initiate a Bodhi update
+        for the BodhiUpdateTargetModel. PackitAPI.create_update() raises an error
+        and Packit reports this error in the issue repository (configured in the
+        user's package configuration file).
+    """
+    repo_name = koji_build_completed_old_format["name"]
+    repo_namespace = "rpms"
+    repo_url = f"https://src.fedoraproject.org/{repo_namespace}/{repo_name}"
+
+    commit_sha = "0eb3e12005cb18f15d3054020f7ac934c01eae08"
+
+    dist_git_branch = "rawhide"
+
+    # configure Bodhi update triggered by a successful Koji build
+    # also configure an issue repository for error reporting
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [
+            {
+                "trigger": "commit",
+                "job": "bodhi_update",
+                "metadata": {"dist_git_branches": ["rawhide"]},
+            }
+        ],
+        "downstream_package_name": "packit",
+        "issue_repository": "https://forge.fedoraproject.org/packit/packit",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    # setup database mocks using fixture
+    downstream_push_workflows_db_mocks(
+        repo_name, repo_url, repo_namespace, commit_sha, dist_git_branch
+    )
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(repo_name, repo_namespace, dist_git_branch, packit_yaml, False)
+
+    # setup issue repository mocks using fixture
+    comment_title = "[packit] Fedora Bodhi update failed to be created"
+    issue_repository(comment_title, "https://forge.fedoraproject.org/packit/packit")
+
+    # setup Bodhi update target mocks using fixture
+    nvr = "packit-0.43.0-1.fc36"
+    bodhi_update_target_mocks(dist_git_branch, nvr, False)
+
+    # setup Koji target mocks (completed builds) using fixture
+    untracked_koji_build_completed_event_db_mocks(commit_sha)
+
+    # mock LocalProject, which represents the local clone of the dist-git repo
+    flexmock(LocalProject, refresh_the_arguments=lambda: None)
+
+    # mock the creation of Celery tasks for
+    # CreateBodhiUpdateHandler and KojiBuildReportHandler
+    flexmock(group).should_receive("apply_async").times(2)
+
+    # mock PackitAPI.create_update() and have it raise PackitException so that reporting
+    # to the issue repository can be tested
+    dg = flexmock(local_project=flexmock(git_url="an url"))
+    flexmock(PackitAPI).should_receive("dg").and_return(dg)
+    flexmock(PackitAPI).should_receive("create_update").with_args(
+        dist_git_branch=dist_git_branch,
+        update_type="enhancement",
+        koji_builds=["packit-0.43.0-1.fc36"],
+        sidetag=None,
+        alias=None,
+    ).and_raise(PackitException, "Failed to create an update")
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(koji_build_completed_old_format)
+    # two handlers are scheduled to run: CreateBodhiUpdateHandler and KojiBuildReportHandler
+    assert len(processing_results) == 2
+    processing_results.pop()
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+
+    # run CreateBodhiUpdateHandler, which would otherwise be called by a Celery worker
+    CreateBodhiUpdateHandler(
+        package_config=load_package_config(package_config),
+        job_config=load_job_config(job_config),
+        event=event_dict,
+        # needs to be the last try to inform user
+        celery_task=flexmock(
+            request=flexmock(retries=BodhiTaskWithRetry.retry_kwargs["max_retries"]),
+            max_retries=DEFAULT_RETRY_LIMIT,
+            autoretry_for=TaskWithRetry.autoretry_for,
+        ),
+    ).run_job()
