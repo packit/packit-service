@@ -17,13 +17,17 @@ from packit_service.models import (
     BodhiUpdateGroupModel,
     BodhiUpdateTargetModel,
     GitBranchModel,
+    KojiBuildGroupModel,
     KojiBuildTargetModel,
+    KojiTagRequestGroupModel,
+    KojiTagRequestTargetModel,
     PipelineModel,
     ProjectEventModel,
     ProjectEventModelType,
     ProjectReleaseModel,
     PullRequestModel,
     SidetagGroupModel,
+    SidetagModel,
 )
 from packit_service.service.db_project_events import AddPullRequestEventToDb
 from packit_service.worker.reporting.news import DistgitAnnouncement
@@ -167,10 +171,19 @@ def mock_release_functionality(request):
 
 
 @pytest.fixture
-def bodhi_update_db_mocks():
-    """Fixture factory for database model mocks used in bodhi update tests."""
+def downstream_pr_workflows_db_mocks():
+    """
+    Fixture factory for database model mocks used in Bodhi update and Koji build
+    tests based on pull request events.
+    """
 
-    def _setup(package_name: str, project_url: str):
+    def _setup(
+        package_name: str,
+        project_url: str,
+        package_namespace: str = "rpms",
+        pr_id: int = 36,
+        commit_sha: str = "beaf90bcecc51968a46663f8d6f092bfdc92e682",
+    ):
         project_event = flexmock(
             job_config_trigger_type=JobConfigTriggerType.pull_request,
             project=flexmock(project_url=None),
@@ -193,11 +206,11 @@ def bodhi_update_db_mocks():
         flexmock(ProjectEventModel).should_receive("get_or_create").with_args(
             type=ProjectEventModelType.pull_request,
             event_id=12,
-            commit_sha="beaf90bcecc51968a46663f8d6f092bfdc92e682",
+            commit_sha=commit_sha,
         ).and_return(project_event)
         flexmock(PullRequestModel).should_receive("get_or_create").with_args(
-            pr_id=36,
-            namespace="rpms",
+            pr_id=pr_id,
+            namespace=package_namespace,
             repo_name=package_name,
             project_url=project_url,
         ).and_return(db_project_object)
@@ -246,6 +259,39 @@ def bodhi_update_target_mocks():
             bodhi_update_group=group_model,
         ).and_return()
         return group_model
+
+    return _setup
+
+
+@pytest.fixture
+def koji_target_mocks():
+    """
+    Fixture factory for Koji build group and target model mocks.
+    """
+
+    def _setup(target: str, nvr: str):
+
+        koji_build = flexmock(
+            id=1,
+            target=target,
+            status="queued",
+            sidetag=None,
+            nvr=nvr,
+            set_status=lambda x: None,
+            set_task_id=lambda x: None,
+            set_web_url=lambda x: None,
+            set_build_logs_urls=lambda x: None,
+            set_data=lambda x: None,
+        )
+
+        flexmock(KojiBuildTargetModel).should_receive("create").and_return(koji_build)
+        flexmock(KojiBuildTargetModel).should_receive(
+            "get_all_successful_or_in_progress_by_nvr",
+        ).and_return({koji_build})
+
+        flexmock(KojiBuildGroupModel).should_receive("create").and_return(
+            flexmock(grouped_targets=[koji_build]),
+        )
 
     return _setup
 
@@ -307,6 +353,70 @@ def sidetag_koji_mocks():
                 "task_id": task_id,
             }
         )
+
+    return _setup
+
+
+@pytest.fixture
+def tag_build_in_sidetag_koji_mocks():
+    """Fixture factory for tagging a build into Koji sidetag mocks."""
+
+    def _setup(targets: list[dict[str, str]]):
+
+        for target in targets:
+            sidetag_group_name = target["group"]
+            target_branch = target["branch"]
+            sidetag_koji_name = target["sidetag"]
+            package_name = target["package_name"]
+            nvr = target["nvr"]
+            task_id = target["task_id"]
+
+            sidetag_group = flexmock(name=sidetag_group_name)
+            flexmock(SidetagGroupModel).should_receive("get_or_create").with_args(
+                sidetag_group_name,
+            ).and_return(sidetag_group)
+            flexmock(KojiHelper).should_receive("get_tag_info").with_args(
+                sidetag_koji_name,
+            ).and_return(flexmock())
+
+            flexmock(SidetagModel).should_receive("get_or_create_for_updating").with_args(
+                sidetag_group_name,
+                target_branch,
+            ).and_return(flexmock(koji_name=sidetag_koji_name, target=target_branch))
+
+            flexmock(KojiHelper).should_receive("get_latest_stable_nvr").with_args(
+                package_name,
+                target_branch,
+            ).and_return(nvr)
+
+            flexmock(KojiHelper).should_receive("tag_build").with_args(
+                nvr,
+                sidetag_koji_name,
+            ).and_return(task_id).once()
+
+    return _setup
+
+
+@pytest.fixture
+def koji_tag_request_mocks():
+    """Fixture factory for one Koji tag request and its target requests."""
+
+    def _setup(targets: list[dict[str, str]]):
+        tag_request_group = flexmock()
+
+        flexmock(KojiTagRequestGroupModel).should_receive("create").and_return(
+            tag_request_group,
+        ).once()
+
+        for target in targets:
+            flexmock(KojiTagRequestTargetModel).should_receive("create").with_args(
+                task_id=target["task_id"],
+                web_url=str,
+                target=target["branch"],
+                sidetag=target["sidetag"],
+                nvr=target["nvr"],
+                koji_tag_request_group=tag_request_group,
+            ).and_return().once()
 
     return _setup
 
@@ -375,5 +485,76 @@ def bodhi_update_pagure_project():
         flexmock(ServiceConfig).should_receive("get_project").and_return(project_mock)
 
         return pagure_project
+
+    return _setup
+
+
+@pytest.fixture
+def distgit_forgejo_project():
+    """
+    Fixture factory for Forgejo dist-git project mocks in Bodhi update and Koji build tests.
+    """
+
+    def _setup(
+        package_name: str,
+        package_namespace: str,
+        target_branch: str,
+        packit_yaml: str,
+        comment_on_pr: bool = False,
+        comment_body: Optional[str] = None,
+    ):
+        forgejo_service = flexmock()
+        forgejo_service.should_receive("get_project").and_return(flexmock(default_branch="main"))
+
+        project_mock = flexmock(
+            repo=package_name,
+            namespace=package_namespace,
+            full_repo_name=f"{package_namespace}/{package_name}",
+            is_private=lambda: False,
+            default_branch="main",
+            get_file_content=lambda path, ref, headers: packit_yaml,
+            get_files=lambda ref, recursive=False, filter_regex=None: (
+                [f"{package_name}.spec"]
+                if filter_regex
+                else [f"{package_name}.spec", ".packit.yaml"]
+            ),
+        )
+
+        if comment_on_pr:
+            pr_mock = (
+                flexmock(target_branch=target_branch)
+                .should_receive("comment")
+                .with_args(comment_body)
+                .mock()
+            )
+            comment_mock = flexmock()
+            comment_mock.should_receive("add_reaction").with_args("eyes").once()
+            pr_mock.should_receive("get_comment").and_return(
+                comment_mock,
+            )
+
+            project_mock.should_receive("get_pr").and_return(pr_mock).at_least().once()
+
+        else:
+            project_mock.should_receive("get_pr").never()
+
+        project_mock.service = forgejo_service
+
+        project_url = (
+            f"https://forgejo-src.stg.fedoraproject.org/{package_namespace}/{package_name}"
+        )
+
+        def get_forgejo_project(
+            *,
+            url: str,
+            required: bool = True,
+            get_project_kwargs: Optional[dict] = None,
+        ):
+            assert url == project_url
+            return project_mock
+
+        flexmock(ServiceConfig).should_receive("get_project").replace_with(get_forgejo_project)
+
+        return project_mock
 
     return _setup
