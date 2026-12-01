@@ -220,6 +220,49 @@ def downstream_pr_workflows_db_mocks():
 
 
 @pytest.fixture
+def downstream_push_workflows_db_mocks():
+    """
+    Fixture factory for database model mocks used in Bodhi update and Koji build
+    tests based on commit push events.
+    """
+
+    def _setup(
+        package_name: str,
+        project_url: str,
+        package_namespace: str = "rpms",
+        commit_sha: str = "po9j0813roafumnji90063290324jfa8rmfp0112",
+    ):
+        db_project_object = flexmock(
+            id=9,
+            job_config_trigger_type=JobConfigTriggerType.commit,
+            project_event_model_type=ProjectEventModelType.branch_push,
+        )
+        db_project_event = (
+            flexmock(type=ProjectEventModelType.branch_push, event_id=9)
+            .should_receive("get_project_event_object")
+            .and_return(db_project_object)
+            .mock()
+        )
+        flexmock(ProjectEventModel).should_receive("get_or_create").with_args(
+            type=ProjectEventModelType.branch_push,
+            event_id=9,
+            commit_sha=commit_sha,
+        ).and_return(flexmock(type=ProjectEventModelType.branch_push, event_id=9))
+        flexmock(GitBranchModel).should_receive("get_or_create").with_args(
+            branch_name="main",
+            namespace=package_namespace,
+            repo_name=package_name,
+            project_url=project_url,
+        ).and_return(db_project_object)
+        flexmock(ProjectEventModel).should_receive("get_or_create").and_return(
+            db_project_event,
+        )
+        flexmock(PipelineModel).should_receive("create")
+
+    return _setup
+
+
+@pytest.fixture
 def bodhi_update_target_mocks():
     """Fixture factory for bodhi update group and target model mocks.
     Can be used for both regular and sidetag bodhi updates."""
@@ -556,5 +599,41 @@ def distgit_forgejo_project():
         flexmock(ServiceConfig).should_receive("get_project").replace_with(get_forgejo_project)
 
         return project_mock
+
+    return _setup
+
+
+@pytest.fixture
+def issue_repository():
+    """
+    Fixture factory for an issue repository used by Koji build tests.
+    """
+
+    def _setup(
+        comment_title: str,
+        project_url: str = "https://github.com/namespace/project",
+    ):
+        issue_id = 3
+        issue_url = f"{project_url}/issues/{issue_id}"
+
+        issue_project_mock = flexmock(has_issues=True)
+        issue_project_mock.should_receive("get_issue_list").and_return(
+            [
+                flexmock(
+                    id=issue_id,
+                    title=comment_title,
+                    url=issue_url,
+                    get_comments=lambda *args, **kwargs: [],
+                )
+                .should_receive("comment")
+                .once()
+                .mock(),
+            ],
+        ).once()
+        issue_project_mock.should_receive("create_issue").times(0)
+
+        flexmock(ServiceConfig).should_receive("get_project").with_args(url=project_url).and_return(
+            issue_project_mock
+        )
 
     return _setup
