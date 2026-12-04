@@ -190,9 +190,6 @@ def bodhi_update_db_mocks():
             project_event_model_type=ProjectEventModelType.pull_request,
             job_config_trigger_type=JobConfigTriggerType.pull_request,
         )
-        flexmock(KojiBuildTargetModel).should_receive("get_by_task_id").with_args(
-            task_id=79721403,
-        ).and_return(None)
         flexmock(ProjectEventModel).should_receive("get_or_create").with_args(
             type=ProjectEventModelType.pull_request,
             event_id=12,
