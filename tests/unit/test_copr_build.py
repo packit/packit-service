@@ -1111,6 +1111,51 @@ def test_get_running_jobs_rebuild_failed_passes_targets(github_pr_event):
     assert list(helper.get_running_jobs()) == sentinel
 
 
+def test_get_running_jobs_rebuild_failed_ignores_other_identifier(github_pr_event):
+    """rebuild-failed should not cancel running jobs from a different identifier."""
+    helper = build_helper(
+        event=github_pr_event,
+        build_targets_override={
+            ("fedora-rawhide-x86_64", "other"),
+        },
+    )
+    helper.metadata.cancel_cutoff_time = flexmock()
+    helper.db_project_event = flexmock(
+        type="pull_request",
+        event_id=42,
+    )
+    flexmock(CoprBuildGroupModel).should_receive("get_running").never()
+    assert list(helper.get_running_jobs()) == []
+
+
+def test_run_copr_build_skips_when_build_targets_empty(github_pr_event):
+    """Do not create DB records or submit Copr builds when build_targets is empty."""
+    helper = build_helper(
+        event=github_pr_event,
+        jobs=[
+            JobConfig(
+                type=JobType.copr_build,
+                trigger=JobConfigTriggerType.pull_request,
+                packages={
+                    "package": CommonPackageConfig(
+                        _targets=["fedora-40-x86_64"],
+                    ),
+                },
+            ),
+        ],
+        build_targets_override={("fedora-rawhide-x86_64", None)},
+    )
+    flexmock(CoprHelper).should_receive("get_valid_build_targets").and_return(
+        {"fedora-40-x86_64"},
+    )
+    flexmock(SRPMBuildModel).should_receive("create_with_new_run").never()
+    flexmock(CoprBuildGroupModel).should_receive("create").never()
+    flexmock(helper).should_receive("submit_copr_build").never()
+
+    result = helper.run_copr_build()
+    assert result["success"]
+
+
 def test_copr_build_end_skips_already_canceled():
     from packit_service.worker.handlers.copr import CoprBuildEndHandler
 

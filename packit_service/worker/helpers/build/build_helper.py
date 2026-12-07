@@ -191,7 +191,11 @@ class BaseBuildJobHelper(BaseJobHelper):
         """
         if self.build_targets_override:
             logger.debug(f"Build targets override: {self.build_targets_override}")
-            return self.build_targets_all & {target for target, _ in self.build_targets_override}
+            return self.build_targets_all & {
+                target
+                for target, identifier in self.build_targets_override
+                if identifier == self.job_build_or_job_config.identifier
+            }
 
         return self.build_targets_all
 

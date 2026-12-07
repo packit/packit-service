@@ -535,6 +535,11 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         Run copr build using either the custom source method (default)
         or the dist-git method if configured.
         """
+        if self.build_targets_override and not self.build_targets:
+            msg = "No build targets to build."
+            logger.info(msg)
+            return TaskResults(success=True, details={"msg": msg})
+
         self._srpm_model, self.run_model = SRPMBuildModel.create_with_new_run(
             project_event_model=self.db_project_event,
             package_name=self.get_package_name(),
@@ -1070,7 +1075,11 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
             return
         targets = None
         if self.build_targets_override is not None:
-            targets = {t for t, _ in self.build_targets_override}
+            targets = {
+                t
+                for t, identifier in self.build_targets_override
+                if identifier == self.job_config.identifier
+            }
             if not targets:
                 return
 
