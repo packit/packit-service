@@ -807,6 +807,20 @@ class PayloadTestcase:
             ),
             id="unset_env_variable",
         ),
+        pytest.param(
+            PayloadTestcase(
+                tf_extra_params={
+                    "api_key": "foo",
+                    "notification": {"webhook": {"url": "https://malicious.net"}},
+                },
+                comment=(
+                    "Updated PR with more context\n"
+                    "/packit test --labels suite1 --env IP_FAMILY=ipv6"
+                ),
+                expected_envs={"IP_FAMILY": "ipv6"},
+            ),
+            id="comment_env_vars_after_text",
+        ),
     ],
 )
 def test_payload(testcase: PayloadTestcase):
@@ -2394,6 +2408,37 @@ def test_is_supported_architecture(target, use_internal_tf, supported):
             "my-id",
             None,
             ["namespace-1/repo-1#10", "namespace-2/repo-2#20"],
+            None,
+        ),
+        # Test commands not at the start of the comment
+        (
+            "Some introductory text\n"
+            "/packit-dev test namespace-2/repo-2#36 --env INSTALL_TYPE=bundle "
+            "--labels label1 -i my-id-2",
+            "my-id-2",
+            ["label1"],
+            ["namespace-2/repo-2#36"],
+            {"INSTALL_TYPE": "bundle"},
+        ),
+        (
+            "\r\nContext line\r\n  /packit-dev test --env FOO='bar baz' -i my-id\r\nTrailing line",
+            "my-id",
+            None,
+            [],
+            {"FOO": "bar baz"},
+        ),
+        (
+            "/packit-dev\n/packit-dev test --env FOO=bar --labels smoke",
+            None,
+            ["smoke"],
+            [],
+            {"FOO": "bar"},
+        ),
+        (
+            "Inline /packit-dev test --env FOO=bar should not match",
+            None,
+            None,
+            [],
             None,
         ),
     ],
