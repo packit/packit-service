@@ -2690,3 +2690,91 @@ class TestTestingFarmClientRetry:
         assert "GET" in allowed
         assert "POST" in allowed
         assert "DELETE" in allowed
+
+
+def test_run_testing_farm_multiple_build_jobs():
+    build_epel = JobConfig(
+        type=JobType.copr_build,
+        trigger=JobConfigTriggerType.pull_request,
+        packages={
+            "package": CommonPackageConfig(
+                _targets=["epel-9-x86_64"],
+                owner="epel-owner",
+                project="epel-proj",
+                identifier="epel",
+            ),
+        },
+    )
+    build_fedora = JobConfig(
+        type=JobType.copr_build,
+        trigger=JobConfigTriggerType.pull_request,
+        packages={
+            "package": CommonPackageConfig(
+                _targets=["fedora-41-x86_64"],
+                owner="fedora-owner",
+                project="fedora-proj",
+                identifier="fedora",
+            ),
+        },
+    )
+    test_job = JobConfig(
+        type=JobType.tests,
+        trigger=JobConfigTriggerType.pull_request,
+        packages={
+            "package": CommonPackageConfig(
+                _targets=["fedora-41-x86_64"],
+                identifier="fedora",
+            ),
+        },
+    )
+    package_config = PackageConfig(
+        jobs=[build_epel, build_fedora, test_job],
+        packages={"package": CommonPackageConfig()},
+    )
+    db_project_object = flexmock(
+        job_config_trigger_type=JobConfigTriggerType.pull_request,
+        project_event_model_type=ProjectEventModelType.pull_request,
+        id=11,
+    )
+    event_data = EventData.from_event_dict(
+        {
+            "event_type": "PullRequestGithubEvent",
+            "project_url": "https://github.com/packit/packit",
+            "pr_id": 42,
+            "commit_sha": "abcdef",
+            "identifier": "42",
+        }
+    )
+    helper = TFJobHelper(
+        service_config=ServiceConfig.get_service_config(),
+        package_config=package_config,
+        project=flexmock(
+            namespace="packit",
+            repo="packit",
+            full_repo_name="packit/packit",
+            service=flexmock(hostname="github.com", instance_url="https://github.com"),
+            get_web_url=lambda: "https://github.com/packit/packit",
+        ),
+        metadata=event_data,
+        db_project_event=flexmock(type=ProjectEventModelType.pull_request, event_id=11)
+        .should_receive("get_project_event_object")
+        .and_return(db_project_object)
+        .mock(),
+        job_config=test_job,
+    )
+    flexmock(CoprHelper).should_receive("get_valid_build_targets").and_return({"fedora-41-x86_64"})
+    flexmock(helper).should_receive("report_missing_build_chroot").never()
+    flexmock(helper).should_receive("is_fmf_configured").and_return(True)
+    flexmock(helper).should_receive("report_status_to_tests_for_test_target")
+    flexmock(helper).should_receive("prepare_and_send_tf_request").once().and_return(
+        TaskResults(success=True, details={}),
+    )
+
+    test_run = flexmock(id=1, target="fedora-41-x86_64")
+    build = flexmock(id=2, build_id="100", built_packages=None)
+
+    assert helper.job_build == build_fedora
+    assert helper.job_owner == "fedora-owner"
+    assert helper.job_project == "fedora-proj"
+    result = helper.run_testing_farm(test_run=test_run, build=build)
+    assert result["success"]

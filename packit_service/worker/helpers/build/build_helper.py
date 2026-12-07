@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from kubernetes.client.rest import ApiException
 from ogr.abstract import GitProject
 from packit.config import JobConfig, JobConfigTriggerType, JobType
-from packit.config.aliases import DEFAULT_VERSION
+from packit.config.aliases import DEFAULT_VERSION, get_build_targets
 from packit.config.package_config import PackageConfig
 from packit.exceptions import PackitMergeException
 from packit.utils import PackitFormatter
@@ -80,19 +80,33 @@ class BaseBuildJobHelper(BaseJobHelper):
         self._srpm_path: Optional[Path] = None
         self._job_tests: Optional[JobConfig] = None
         self._job_build: Optional[JobConfig] = None
+        self._job_builds_all: Optional[list[JobConfig]] = None
         self._job_tests_all: Optional[list[JobConfig]] = None
+
+    def _matching_build_jobs_for_targets(self) -> list[JobConfig]:
+        if self.job_config.type == self.job_type_build:
+            return [self.job_build] if self.job_build else []
+        if not self.job_build:
+            return []
+        return [
+            job
+            for job in self.job_builds_all
+            if (job.owner, job.project, job.identifier)
+            == (self.job_build.owner, self.job_build.project, self.job_build.identifier)
+        ]
 
     @property
     def configured_build_targets(self) -> set[str]:
         """
-        Return the configured targets for build job.
+        Return the configured targets for build job(s).
 
-        1. Use targets defined for build job.
+        1. Use targets defined for build job(s).
         2. Use "fedora-stable" alias if neither defined.
         """
         targets = set()
-        if self.job_build:
-            targets.update(self.job_build.targets)
+        build_jobs = self._matching_build_jobs_for_targets()
+        for build_job in build_jobs:
+            targets.update(build_job.targets)
 
         if (
             self.job_type_build == JobType.copr_build
@@ -138,6 +152,51 @@ class BaseBuildJobHelper(BaseJobHelper):
 
         return True
 
+    def _select_job_build(self, candidates: list[JobConfig]) -> JobConfig:
+        if len(candidates) == 1:
+            return candidates[0]
+
+        override_targets = set()
+        for override in (self.build_targets_override, self.tests_targets_override):
+            if override:
+                override_targets.update(get_build_targets(*[t for t, _ in override], default=None))
+
+        config_targets = (
+            get_build_targets(*self.job_config.targets, default=None)
+            if self.job_config.targets
+            else set()
+        )
+
+        def score(job: JobConfig) -> tuple[bool, bool, bool]:
+            job_targets = get_build_targets(
+                *(job.targets or [DEFAULT_VERSION]),
+                default=DEFAULT_VERSION,
+            )
+            return (
+                bool(override_targets and (job_targets & override_targets)),
+                bool(config_targets and (job_targets & config_targets)),
+                job.identifier == self.job_config.identifier,
+            )
+
+        return max(candidates, key=score)
+
+    @property
+    def job_builds_all(self) -> list[JobConfig]:
+        """
+        Get all JobConfig for builds defined for the given trigger.
+        """
+        if not self.job_type_build:
+            return []
+
+        if not self._job_builds_all:
+            self._job_builds_all = [
+                job
+                for job in self.package_config.jobs
+                if job.type == self.job_type_build and self.is_job_config_trigger_matching(job)
+            ]
+
+        return self._job_builds_all
+
     @property
     def job_build(self) -> Optional[JobConfig]:
         """
@@ -147,10 +206,12 @@ class BaseBuildJobHelper(BaseJobHelper):
         if not self.job_type_build:
             return None
         if not self._job_build:
-            for job in [self.job_config, *self.package_config.jobs]:
-                if job.type == self.job_type_build and self.is_job_config_trigger_matching(job):
-                    self._job_build = job
-                    break
+            if self.job_config.type == self.job_type_build and self.is_job_config_trigger_matching(
+                self.job_config
+            ):
+                self._job_build = self.job_config
+            elif self.job_builds_all:
+                self._job_build = self._select_job_build(self.job_builds_all)
         return self._job_build
 
     @property

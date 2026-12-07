@@ -2308,6 +2308,127 @@ def test_build_handler_job_and_test_properties(
 
 
 @pytest.mark.parametrize(
+    "jobs,test_targets,test_identifier,expected_build_index",
+    [
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9", "epel-10"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-all"],
+                        ),
+                    },
+                ),
+            ],
+            ["fedora-all"],
+            None,
+            1,
+            id="matches_later_build_job_by_target",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9"],
+                            identifier="epel",
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-all"],
+                            identifier="fedora",
+                        ),
+                    },
+                ),
+            ],
+            ["fedora-rawhide-x86_64"],
+            None,
+            1,
+            id="matches_alias_build_job_by_concrete_target",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-all"],
+                            identifier="first",
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-all"],
+                            identifier="second",
+                        ),
+                    },
+                ),
+            ],
+            ["fedora-all"],
+            "second",
+            1,
+            id="breaks_tie_by_identifier",
+        ),
+    ],
+)
+def test_job_build_with_multiple_build_jobs(
+    jobs,
+    test_targets,
+    test_identifier,
+    expected_build_index,
+):
+    test_job = JobConfig(
+        type=JobType.tests,
+        trigger=JobConfigTriggerType.pull_request,
+        packages={
+            "package": CommonPackageConfig(
+                _targets=test_targets,
+                identifier=test_identifier,
+            ),
+        },
+    )
+    helper = TestingFarmJobHelper(
+        service_config=ServiceConfig.get_service_config(),
+        package_config=PackageConfig(
+            jobs=[*jobs, test_job],
+            packages={"package": CommonPackageConfig()},
+        ),
+        job_config=test_job,
+        project=flexmock(default_branch="main"),
+        metadata=flexmock(pr_id=None),
+        db_project_event=flexmock()
+        .should_receive("get_project_event_object")
+        .and_return(flexmock(job_config_trigger_type=JobConfigTriggerType.pull_request))
+        .mock(),
+    )
+
+    assert helper.job_build == jobs[expected_build_index]
+
+
+@pytest.mark.parametrize(
     "jobs,job_config_trigger_type,project_event_model_type,tag_name,job_owner,job_project",
     [
         pytest.param(
