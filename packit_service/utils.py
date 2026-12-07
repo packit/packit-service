@@ -28,6 +28,7 @@ from packit.utils import PackitFormatter
 
 from packit_service import __version__ as ps_version
 from packit_service.constants import (
+    COMMENT_MAX_LINE_LENGTH,
     DEFAULT_MAPPING_INTERNAL_TF,
     DEFAULT_MAPPING_TF,
     ELN_EXTRAS_PACKAGE_LIST,
@@ -236,13 +237,65 @@ def get_packit_commands_from_comment(
     return []
 
 
+class CommentHelpFormatter(RawTextHelpFormatter):
+    """Help message formatter for git comment replies.
+
+    Breaks lines exceeding `COMMENT_MAX_LINE_LENGTH` at comma separators
+    inside the formatted help body, wraps the body in a markdown code block,
+    and appends any epilog markdown outside the code block.
+    """
+
+    def __init__(
+        self,
+        prog: str,
+        indent_increment: int = 2,
+        max_help_position: int = 24,
+        width: int | None = None,
+        max_line_length: int = COMMENT_MAX_LINE_LENGTH,
+    ) -> None:
+        super().__init__(prog, indent_increment, max_help_position, width)
+        self._max_line_length = max_line_length
+        self._epilog: str | None = None
+        self._has_sections = False
+
+    def start_section(self, heading: str | None) -> None:
+        self._has_sections = True
+        super().start_section(heading)
+
+    def add_text(self, text: str | None) -> None:
+        # Store the parser epilog outside sections so markdown isn't wrapped in ```.
+        if self._current_section is self._root_section and self._has_sections and text is not None:
+            self._epilog = text
+            return
+        super().add_text(text)
+
+    @staticmethod
+    def format_comment_body(body: str, epilog: str | None = None) -> str:
+        """Wrap a help body in a code block and append any markdown epilog."""
+        message = f"```\n{body}\n```"
+        if epilog is not None:
+            message = f"{message}\n{epilog}"
+        return message
+
+    def format_help(self) -> str:
+        help_text = super().format_help()
+        body = break_lines_in_text(
+            help_text,
+            sep=",",
+            max_line_length=self._max_line_length,
+        )
+        if self._epilog is not None:
+            return self.format_comment_body(body, self._epilog)
+        return body
+
+
 class _SubcommandParser(argparse.ArgumentParser):
     # Commands arrive in comments, where `-h` means nothing; without this every
     # command would list it and `/packit help <command>` could never report
     # that a command takes no sub-arguments.
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("add_help", False)
-        kwargs.setdefault("formatter_class", RawTextHelpFormatter)
+        kwargs.setdefault("formatter_class", CommentHelpFormatter)
         super().__init__(**kwargs)
 
 
@@ -255,7 +308,7 @@ def _create_base_parser(
         prog=prog,
         description=description,
         epilog=epilog,
-        formatter_class=RawTextHelpFormatter,
+        formatter_class=CommentHelpFormatter,
         add_help=False,
     )
 
@@ -275,7 +328,22 @@ def get_subcommand_help(parser: argparse.ArgumentParser, command: str) -> str | 
 
     subparser = subparsers.choices[command]
     if not subparser._actions:
-        return f"{subparser.prog} has no sub-arguments.\n"
+        body = f"{subparser.prog} has no sub-arguments.\n"
+        if parser.epilog is not None:
+            return CommentHelpFormatter.format_comment_body(
+                body.rstrip("\n"),
+                parser.epilog,
+            )
+        return body
+
+    if subparser.epilog is None and parser.epilog is not None:
+        original_epilog = subparser.epilog
+        try:
+            subparser.epilog = parser.epilog
+            return subparser.format_help()
+        finally:
+            subparser.epilog = original_epilog
+
     return subparser.format_help()
 
 

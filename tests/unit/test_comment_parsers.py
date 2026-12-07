@@ -368,3 +368,28 @@ def test_subcommand_help_fedora_ci():
 
     assert help_text.startswith("usage: /packit-ci test")
     assert "--target" in help_text
+
+
+def test_comment_help_formatter_wraps_body_and_appends_epilog():
+    from packit_service.constants import COMMENT_MAX_LINE_LENGTH
+
+    epilog = "**Contact**:\n - *Email*: hello@packit.dev"
+    parser = get_comment_parser(prog="/packit", epilog=epilog)
+    formatted = parser.format_help()
+
+    assert formatted.startswith("```\nusage: /packit")
+    assert formatted.endswith(f"\n```\n{epilog}")
+    code_block = formatted.split("```\n", 1)[1].rsplit("\n```", 1)[0]
+    assert all(len(line) <= COMMENT_MAX_LINE_LENGTH + 1 for line in code_block.splitlines())
+
+
+def test_subcommand_help_with_epilog_formats_comment_body():
+    epilog = "**Contact**:\n - *Email*: hello@packit.dev"
+    parser = get_comment_parser(prog="/packit", epilog=epilog)
+
+    sub_help = get_subcommand_help(parser, "build")
+    assert sub_help.startswith("```\nusage: /packit copr-build")
+    assert sub_help.endswith(f"\n```\n{epilog}")
+
+    no_args_help = get_subcommand_help(parser, "rebuild-failed")
+    assert no_args_help == f"```\n/packit rebuild-failed has no sub-arguments.\n```\n{epilog}"
