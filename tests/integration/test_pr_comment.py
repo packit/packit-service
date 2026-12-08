@@ -2873,7 +2873,7 @@ def test_downstream_koji_scratch_build_retrigger_via_dist_git_pr_comment(
 
 def test_bodhi_update_retrigger_via_dist_git_pr_comment(
     pagure_pr_comment_added,
-    bodhi_update_db_mocks,
+    downstream_pr_workflows_db_mocks,
     bodhi_update_target_mocks,
     bodhi_update_pagure_project,
 ):
@@ -2892,7 +2892,9 @@ def test_bodhi_update_retrigger_via_dist_git_pr_comment(
     )
 
     # Setup database mocks using fixture
-    bodhi_update_db_mocks("jouduv-dort", "https://src.fedoraproject.org/rpms/jouduv-dort")
+    downstream_pr_workflows_db_mocks(
+        "jouduv-dort", "https://src.fedoraproject.org/rpms/jouduv-dort"
+    )
 
     # Setup bodhi update target mocks using fixture
     bodhi_update_target_mocks("the_distgit_branch", "123", sidetag=None)
@@ -2941,7 +2943,7 @@ def test_bodhi_update_retrigger_via_dist_git_pr_comment(
 
 def test_bodhi_update_retrigger_via_dist_git_pr_comment_with_sidetag(
     pagure_pr_comment_added,
-    bodhi_update_db_mocks,
+    downstream_pr_workflows_db_mocks,
     bodhi_update_target_mocks,
     sidetag_koji_mocks,
     bodhi_update_pagure_project,
@@ -2964,7 +2966,7 @@ def test_bodhi_update_retrigger_via_dist_git_pr_comment_with_sidetag(
     )
 
     # Setup database mocks using fixture
-    bodhi_update_db_mocks("packit", "https://src.fedoraproject.org/rpms/packit")
+    downstream_pr_workflows_db_mocks("packit", "https://src.fedoraproject.org/rpms/packit")
 
     # Setup sidetag-specific Koji mocks using fixture
     sidetag_koji_mocks(
@@ -4797,4 +4799,601 @@ def test_pull_from_upstream_retrigger_via_forgejo_dist_git_pr_comment(
         event=event_dict,
         job_config=job_config,
     )
+    assert first_dict_value(results["job"])["success"]
+
+
+def test_koji_build_retrigger_via_forgejo_dist_git_pr_comment(
+    forgejo_distgit_pr_comment_added,
+    downstream_pr_workflows_db_mocks,
+    koji_target_mocks,
+    distgit_forgejo_project,
+):
+    """
+    Tests the "/packit koji-build" re-triggering command and the
+    corresponding workflow in Forgejo dist-git.
+
+    This test is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_koji_build_retrigger_via_dist_git_pr_comment()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the PR comment event
+        and parses it to create a forgejo.pr.Comment.
+
+    2.  SteveJobs.process_jobs() parses the comment itself:
+
+        "/packit koji-build"
+
+        It retrieves the command stored in this comment (koji-build).
+        A ProjectEventModel for the comment event is resolved. An emoji
+        reaction is added to the triggering comment and a new comment is
+        added to the pull request informing the user that the task was accepted.
+
+        The appropriate handler is selected: DownstreamKojiBuildHandler.
+
+    3.  DownstreamKojiBuildHandler creates a KojiBuildGroupModel containing
+        one KojiBuildTargetModel for the configured Koji target / branch.
+
+        It proceeds to call PackitAPI.build() to initiate a Koji build for the
+        KojiBuildTarget (PackitAPI.build() is mocked in this test).
+    """
+
+    # Forgejo dist-git event setup
+    forgejo_distgit_pr_comment_added["body"]["comment"]["body"] = "/packit koji-build"
+
+    # relevant info parsed from the Forgejo dist-git comment event
+    pr_event_payload = forgejo_distgit_pr_comment_added["body"]["pull_request"]
+    target_repo_payload = pr_event_payload["base"]["repo"]
+
+    pr_id = forgejo_distgit_pr_comment_added["body"]["issue"]["number"]
+    commit_sha = forgejo_distgit_pr_comment_added["body"]["pull_request"]["head"]["sha"]
+
+    repo_name = target_repo_payload["name"]
+    repo_namespace = target_repo_payload["owner"]["login"]
+    repo_url = target_repo_payload["html_url"]
+
+    # configure a commit-triggered Koji build
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [
+            {
+                "trigger": "commit",
+                "job": "koji_build",
+            }
+        ],
+        "downstream_package_name": "packit",
+        "issue_repository": "https://github.com/namespace/repo",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    koji_target = "some-distgit-branch"
+    nvr = "package-1.2.3-1.fc40"
+    flexmock(DistGit).should_receive("get_nvr").and_return(nvr)
+
+    # setup database mocks using fixture
+    downstream_pr_workflows_db_mocks(repo_name, repo_url, repo_namespace, pr_id, commit_sha)
+
+    # setup koji target mocks using fixture
+    koji_target_mocks(koji_target, nvr)
+
+    comment_body = (
+        "The task was accepted. You can check the recent runs of downstream Koji jobs "
+        "in [Packit dashboard](/jobs/downstream-koji-builds). "
+        "You can also check the recent Koji build activity of "
+        "`packit` in [the Koji interface]"
+        "(https://koji.fedoraproject.org/koji/userinfo?userID=4641)."
+        f"{DistgitAnnouncement.get_comment_footer_with_announcement_if_present()}"
+    )
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(
+        repo_name,
+        repo_namespace,
+        koji_target,
+        packit_yaml,
+        True,
+        comment_body,
+    )
+
+    # allow the Forgejo dist-git commenter through PermissionOnDistgit's packager check
+    flexmock(PackitAPIWithDownstreamMixin).should_receive("is_packager").and_return(
+        True,
+    ).once()
+
+    # mock the LocalProject factory
+    flexmock(LocalProjectBuilder, _refresh_the_state=lambda *args: flexmock())
+
+    # mock LocalProject, which represents the local clone of the dist-git repo
+    flexmock(LocalProject, refresh_the_arguments=lambda: None)
+
+    # mock the creation of a Celery task
+    flexmock(celery_group).should_receive("apply_async").once()
+
+    # the handler delegates the actual Koji build submission to PackitAPI.build().
+    # mock it to keep this test local.
+    flexmock(PackitAPI).should_receive("build").with_args(
+        dist_git_branch=koji_target,
+        scratch=False,
+        nowait=True,
+        from_upstream=False,
+        koji_target=None,
+        wait_repo=False,
+    ).and_return("")
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(forgejo_distgit_pr_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+    assert json.dumps(event_dict)
+
+    # run the handler, which would otherwise be called by the Celery worker
+    results = run_downstream_koji_build(
+        event=event_dict,
+        package_config=package_config,
+        job_config=job_config,
+    )
+
+    assert first_dict_value(results["job"])["success"]
+
+
+@pytest.mark.parametrize(
+    "all_branches",
+    [False, True],
+)
+def test_koji_build_tag_via_forgejo_dist_git_pr_comment(
+    distgit_forgejo_project,
+    koji_tag_request_mocks,
+    tag_build_in_sidetag_koji_mocks,
+    downstream_pr_workflows_db_mocks,
+    forgejo_distgit_pr_comment_added,
+    all_branches,
+):
+    """
+    Tests the "/packit koji-tag" and "/packit koji-tag --all-branches"
+    commands and the corresponding workflows in Forgejo dist-git.
+
+    This test is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_koji_build_tag_via_dist_git_pr_comment()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the PR comment event
+        and parses it to create a forgejo.pr.Comment.
+
+    2.  SteveJobs.process_jobs() parses the comment itself:
+
+        test case #1: "/packit koji-tag"
+        test case #2: "/packit koji-tag --all-branches"
+
+        It retrieves the command stored in this comment (koji-tag) and
+        the --all-branches argument, if supplied.
+
+        A ProjectEventModel for the comment event is resolved. An emoji
+        reaction is added to the triggering comment and a new comment is
+        added to the pull request informing the user that the task was
+        accepted. The triggering comment in this test is commented by
+        the user on a PR against the f40 branch, which is where Packit
+        leaves its own comment about the task being accepted.
+
+        The appropriate handler is selected: TagIntoSidetagHandler.
+
+    3.  TagIntoSidetagHandler creates one KojiTagRequestGroupModel
+        for the package. For each selected branch, it obtains or
+        creates the corresponding sidetag, tags the latest stable
+        package build into it, and records the resulting Koji task
+        in a KojiTagRequestTargetModel.
+
+        test case #1:
+        packit-0.1-1.fc40 is tagged in the f40-build-side-12345 sidetag
+
+        test case #2:
+        packit-0.1-1.fc39 is tagged in the f39-build-side-12345 sidetag
+        packit-0.1-1.fc40 is tagged in the f40-build-side-12345 sidetag
+    """
+    # Forgejo dist-git event setup
+    forgejo_distgit_pr_comment_added["body"]["comment"]["body"] = "/packit koji-tag" + (
+        " --all-branches" if all_branches else ""
+    )
+
+    # relevant info parsed from the Forgejo dist-git comment event
+    pr_event_payload = forgejo_distgit_pr_comment_added["body"]["pull_request"]
+    target_repo_payload = pr_event_payload["base"]["repo"]
+
+    pr_id = forgejo_distgit_pr_comment_added["body"]["issue"]["number"]
+    commit_sha = forgejo_distgit_pr_comment_added["body"]["pull_request"]["head"]["sha"]
+
+    repo_name = target_repo_payload["name"]
+    repo_namespace = target_repo_payload["owner"]["login"]
+    repo_url = target_repo_payload["html_url"]
+
+    # configure a commit-triggered Koji build whose successful builds may be
+    # tagged into a sidetag
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [
+            {
+                "trigger": "commit",
+                "job": "koji_build",
+                "sidetag_group": "test",
+                "dist_git_branches": ["fedora-stable"],
+            }
+        ],
+        "downstream_package_name": "packit",
+        "issue_repository": "https://codeberg.com/namespace/repo",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    pr_target_branch = "f40"
+
+    f40_nvr = "packit-0.1-1.fc40"
+    f39_nvr = "packit-0.1-1.fc39"
+
+    f40_koji_sidetag = "f40-build-side-12345"
+    f39_koji_sidetag = "f39-build-side-12345"
+
+    # setup database mocks using fixture
+    downstream_pr_workflows_db_mocks(repo_name, repo_url, repo_namespace, pr_id, commit_sha)
+
+    comment_body = (
+        "The task was accepted. You can check the recent Koji tagging requests "
+        "in [Packit dashboard](/jobs/koji-tag-requests). "
+        f"{DistgitAnnouncement.get_comment_footer_with_announcement_if_present()}"
+    )
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(
+        repo_name,
+        repo_namespace,
+        pr_target_branch,
+        packit_yaml,
+        True,
+        comment_body,
+    )
+
+    targets = [
+        {
+            "group": "test",
+            "branch": "f40",
+            "package_name": repo_name,
+            "sidetag": f40_koji_sidetag,
+            "nvr": f40_nvr,
+            "task_id": "654321",
+        },
+    ]
+
+    if all_branches:
+        targets.append(
+            {
+                "group": "test",
+                "branch": "f39",
+                "package_name": repo_name,
+                "sidetag": f39_koji_sidetag,
+                "nvr": f39_nvr,
+                "task_id": "123456",
+            },
+        )
+
+    # setup the process of tagging builds in Koji sidetags using fixture
+    tag_build_in_sidetag_koji_mocks(targets)
+
+    # setup koji tag request mocks using fixture
+    koji_tag_request_mocks(targets)
+
+    # allow the Forgejo dist-git commenter through PermissionOnDistgit's packager check
+    flexmock(PackitAPIWithDownstreamMixin).should_receive("is_packager").and_return(
+        True,
+    ).once()
+
+    # mock the creation of a Celery task
+    flexmock(celery_group).should_receive("apply_async").once()
+
+    flexmock(PackitAPI).should_receive("init_kerberos_ticket").and_return()
+
+    flexmock(aliases).should_receive("get_branches").with_args(
+        "fedora-stable",
+        with_aliases=True,
+    ).and_return({"f39", "f40"}).once()
+    flexmock(aliases).should_receive("get_branches").with_args(
+        "fedora-stable",
+    ).and_return({"f39", "f40"}).times(1 if all_branches else 0)
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(forgejo_distgit_pr_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+    assert json.dumps(event_dict)
+    results = run_tag_into_sidetag_handler(
+        event=event_dict,
+        package_config=package_config,
+        job_config=job_config,
+    )
+
+    assert first_dict_value(results["job"])["success"]
+
+
+def test_bodhi_update_retrigger_via_forgejo_dist_git_pr_comment(
+    forgejo_distgit_pr_comment_added,
+    downstream_pr_workflows_db_mocks,
+    bodhi_update_target_mocks,
+    distgit_forgejo_project,
+):
+    """
+    Tests the "/packit create-update" re-triggering command and the
+    corresponding workflow in Forgejo dist-git.
+
+    This test is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_bodhi_update_retrigger_via_dist_git_pr_comment()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the PR comment event
+        and parses it to create a forgejo.pr.Comment.
+
+    2.  SteveJobs.process_jobs() parses the comment itself:
+
+        "/packit create-update"
+
+        It retrieves the command stored in this comment (create-update).
+        A ProjectEventModel for the comment event is resolved. An emoji
+        reaction is added to the triggering comment and a new comment is
+        added to the pull request informing the user that the task was accepted.
+
+        The appropriate handlers are selected:
+        RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler.
+
+    3.  RetriggerBodhiUpdateHandler creates a BodhiUpdateGroupModel containing
+        one BodhiUpdateTargetModel for the candidate build's dist-git branch.
+        For each BodhiUpdateTargetModel (only one in this test) it invokes
+        PackitAPI.create_update() to create a Bodhi update (mocked in this test).
+
+    4.  RetriggerBodhiUpdateFromSidetagHandler is also scheduled, but its
+        pre-check is mocked to return False (meaning the handler won't proceed any
+        further). If it weren't mocked, the pre-check would return False because
+        sidetag_group is not configured in this test's packit configuration file.
+    """
+
+    # Forgejo dist-git event setup
+    forgejo_distgit_pr_comment_added["body"]["comment"]["body"] = "/packit create-update"
+
+    # relevant info parsed from the Forgejo dist-git comment event
+    pr_event_payload = forgejo_distgit_pr_comment_added["body"]["pull_request"]
+    target_repo_payload = pr_event_payload["base"]["repo"]
+
+    pr_id = forgejo_distgit_pr_comment_added["body"]["issue"]["number"]
+    commit_sha = forgejo_distgit_pr_comment_added["body"]["pull_request"]["head"]["sha"]
+
+    repo_name = target_repo_payload["name"]
+    repo_namespace = target_repo_payload["owner"]["login"]
+    repo_url = target_repo_payload["html_url"]
+
+    # configure Bodhi update triggered by a successful Koji build
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [{"trigger": "commit", "job": "bodhi_update"}],
+        "downstream_package_name": "packit",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    # setup database mocks using fixture
+    downstream_pr_workflows_db_mocks(repo_name, repo_url, repo_namespace, pr_id, commit_sha)
+
+    # setup Bodhi update target mocks using fixture
+    bodhi_update_target_mocks("the_distgit_branch", "123", sidetag=None)
+
+    comment_body = (
+        "The task was accepted. You can check the recent Bodhi update submissions "
+        "of Packit in [Packit dashboard](/jobs/bodhi-updates). "
+        "You can also check the recent Bodhi update activity of `packit` in "
+        "[the Bodhi interface](https://bodhi.fedoraproject.org/users/packit)."
+        f"{DistgitAnnouncement.get_comment_footer_with_announcement_if_present()}"
+    )
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(
+        repo_name,
+        repo_namespace,
+        "the_distgit_branch",
+        packit_yaml,
+        True,
+        comment_body,
+    )
+
+    # mock Koji candidate build (specific to non-sidetag updates)
+    flexmock(KojiHelper).should_receive("get_latest_candidate_build").and_return(
+        {"nvr": "123", "build_id": 321, "state": 0, "task_id": 123},
+    )
+
+    # mock all pre-checks of RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler
+    flexmock(RetriggerBodhiUpdateHandler).should_receive("pre_check").and_return(True)
+    flexmock(RetriggerBodhiUpdateFromSidetagHandler).should_receive("pre_check").and_return(False)
+
+    # mock LocalProject, which represents the local clone of the dist-git repo
+    flexmock(LocalProject, refresh_the_arguments=lambda: None)
+
+    # mock the creation of Celery tasks
+    # for RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler
+    flexmock(celery_group).should_receive("apply_async").twice()
+
+    # the handler delegates the actual Bodhi update creation to PackitAPI.create_update()
+    # mock it to keep this test local.
+    flexmock(PackitAPI).should_receive("create_update").with_args(
+        dist_git_branch="the_distgit_branch",
+        update_type="enhancement",
+        koji_builds=["123"],
+        sidetag=None,
+        alias=None,
+    ).once().and_return(("alias", "url"))
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(forgejo_distgit_pr_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(processing_results)
+    assert json.dumps(event_dict)
+
+    # run the handler, which would otherwise be called by the Celery worker
+    results = run_retrigger_bodhi_update(
+        event=event_dict,
+        package_config=package_config,
+        job_config=job_config,
+    )
+
+    assert first_dict_value(results["job"])["success"]
+
+
+def test_bodhi_update_retrigger_via_forgejo_dist_git_pr_comment_with_sidetag(
+    forgejo_distgit_pr_comment_added,
+    downstream_pr_workflows_db_mocks,
+    bodhi_update_target_mocks,
+    sidetag_koji_mocks,
+    distgit_forgejo_project,
+):
+    """
+    Tests the "/packit create-update" re-triggering command and the
+    corresponding workflow in Forgejo dist-git. The update uses the latest
+    build from a sidetag.
+
+    This test simulates the EPEL 10 side tag scenario from issue #3053.
+    It is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_bodhi_update_retrigger_via_dist_git_pr_comment_with_sidetag()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the PR comment event
+        and parses it to create a forgejo.pr.Comment.
+
+    2.  SteveJobs.process_jobs() parses the comment itself:
+
+        "/packit create-update"
+
+        It retrieves the command stored in this comment (create-update).
+        A ProjectEventModel for the comment event is resolved. An emoji
+        reaction is added to the triggering comment and a new comment is
+        added to the pull request informing the user that the task was accepted.
+
+        The appropriate handlers are selected:
+        RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler.
+
+    3.  RetriggerBodhiUpdateFromSidetagHandler obtains the latest build for the
+        downstream package from the configured sidetag. It creates a
+        BodhiUpdateGroupModel containing one BodhiUpdateTargetModel for the
+        PR target branch, then calls PackitAPI.create_update() with that build
+        and sidetag.
+
+    4.  RetriggerBodhiUpdateHandler is also scheduled, but its
+        pre-check is mocked to return False (meaning the handler won't proceed any
+        further). If it weren't mocked, the pre-check would return False because
+        sidetag_group is configured in this test's packit configuration file,
+        meaning RetriggerBodhiUpdateFromSidetagHandler is the handler needed
+        for this job.
+    """
+    # Forgejo dist-git event setup
+    forgejo_distgit_pr_comment_added["body"]["comment"]["body"] = "/packit create-update"
+
+    # relevant info parsed from the Forgejo  dist-git comment event
+    pr_event_payload = forgejo_distgit_pr_comment_added["body"]["pull_request"]
+    target_repo_payload = pr_event_payload["base"]["repo"]
+
+    pr_id = forgejo_distgit_pr_comment_added["body"]["issue"]["number"]
+
+    repo_name = target_repo_payload["name"]
+    repo_namespace = target_repo_payload["owner"]["login"]
+    commit_sha = forgejo_distgit_pr_comment_added["body"]["pull_request"]["head"]["sha"]
+    repo_url = target_repo_payload["html_url"]
+
+    # configure Bodhi update triggered by a successful Koji build
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [
+            {
+                "trigger": "commit",
+                "job": "bodhi_update",
+                "sidetag_group": "epel10-side",
+            }
+        ],
+        "downstream_package_name": "packit",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    # setup database mocks using fixture
+    downstream_pr_workflows_db_mocks(repo_name, repo_url, repo_namespace, pr_id, commit_sha)
+
+    # setup sidetag-specific Koji mocks using fixture
+    sidetag_koji_mocks(
+        sidetag_group_name="epel10-side",
+        target="epel10",
+        sidetag_koji_name="epel10-build-side-12345",
+        package_name=repo_name,
+        nvr="packit-0.100.0-1.el10",
+        build_id=456,
+        task_id=789,
+    )
+
+    # setup Bodhi update target mocks using fixture (with sidetag)
+    bodhi_update_target_mocks(
+        target="epel10",
+        nvr="packit-0.100.0-1.el10",
+        sidetag="epel10-build-side-12345",
+    )
+
+    comment_body = (
+        "The task was accepted. You can check the recent Bodhi update submissions "
+        "of Packit in [Packit dashboard](/jobs/bodhi-updates). "
+        "You can also check the recent Bodhi update activity of `packit` in "
+        "[the Bodhi interface](https://bodhi.fedoraproject.org/users/packit)."
+        f"{DistgitAnnouncement.get_comment_footer_with_announcement_if_present()}"
+    )
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(
+        repo_name,
+        repo_namespace,
+        "epel10",
+        packit_yaml,
+        True,
+        comment_body,
+    )
+
+    # mock all pre-checks of RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler
+    flexmock(RetriggerBodhiUpdateHandler).should_receive("pre_check").and_return(False)
+    flexmock(RetriggerBodhiUpdateFromSidetagHandler).should_receive("pre_check").and_return(True)
+
+    # mock LocalProject, which represents the local clone of the dist-git repo
+    flexmock(LocalProject, refresh_the_arguments=lambda: None)
+
+    # mock the creation of Celery tasks
+    # for RetriggerBodhiUpdateHandler and RetriggerBodhiUpdateFromSidetagHandler
+    flexmock(celery_group).should_receive("apply_async").twice()
+
+    # the handler delegates the actual Bodhi update creation to PackitAPI.create_update()
+    # mock it to keep this test local.
+    flexmock(PackitAPI).should_receive("create_update").with_args(
+        dist_git_branch="epel10",
+        update_type="enhancement",
+        koji_builds=["packit-0.100.0-1.el10"],
+        sidetag="epel10-build-side-12345",
+        alias=None,
+    ).once().and_return(("alias", "url"))
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(forgejo_distgit_pr_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(processing_results)
+    assert json.dumps(event_dict)
+
+    # run the RetriggerBodhiUpdateFromSidetagHandler,
+    # which would otherwise be called by a Celery worker
+    results = run_retrigger_bodhi_update_from_sidetag(
+        event=event_dict,
+        package_config=package_config,
+        job_config=job_config,
+    )
+
     assert first_dict_value(results["job"])["success"]
