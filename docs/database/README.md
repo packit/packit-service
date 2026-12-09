@@ -154,8 +154,9 @@ existing `analysis_id`, they reconstruct the same generic `/analyze` request
 for an uncertain POST retry. `accepted_time` records a validated `202` so
 subsequent checks use GET. The per-run Celery task retries active runs, while
 the hourly Beat scan recovers any running API run whose task was lost or
-exhausted. A terminal result is stored only after Fedora CI reporting succeeds;
-concurrent workers may send duplicate reports. Historical rows have null
+exhausted. Packit stores the terminal result after Fedora CI reporting succeeds
+or when no report is needed, such as for a superseded run.
+Concurrent workers may send duplicate reports. Historical rows have null
 submission inputs and are not polled.
 No API bearer token is stored. For an application rollback, disable new
 submissions and keep the expanded schema so active rows can resume when polling

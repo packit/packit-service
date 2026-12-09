@@ -48,7 +48,10 @@ Koji trigger helpers share commentary generation: both record available PR,
 branch, or release context and build duration, with build-system-specific
 metadata and log guidance. Koji also includes NVR, architecture, scratch and
 sidetag context, and submission output when available. Copr includes its
-project, package, build ID, and RPM or SRPM target. Missing context is omitted.
+project, package, build ID, and a target label. For RPM, the label comes from
+the build target. SRPM builds have no target field; Packit uses the fixed
+`srpm-builds` label on the analysis run and in its commentary. The Log Detective
+request does not have a separate target field. Missing context is omitted.
 For Copr RPM analyses, the saved `identifier` comes from the RPM build target's
 job configuration identifier. SRPM analyses leave it unset because SRPM builds
 do not store a job configuration identifier. PR IDs, tags, and branch names are
@@ -58,9 +61,11 @@ Copr and Koji runs.
 The Copr trigger checks for an explicit failed build status in both RPM and
 SRPM failure paths. Failed RPM chroots belonging to one Copr build share an
 analysis group, while each chroot keeps its own analysis run and log URL.
-An older RPM or SRPM build is skipped when a newer build of the same source
-and target exists. If the SRPM has already failed, its analysis is retained
-and later failed chroot events do not start additional analyses.
+An older RPM or SRPM build is skipped when a newer build of the same source,
+and in the case of RPM target, exists.
+
+If the SRPM has already failed, later failed RPM chroot events do not start
+analyses, even if no SRPM analysis was created.
 Concurrent deliveries for the same Copr build serialize on the build row and
 reuse its existing API run. The run and its analysis group are committed in
 one transaction owned by the run creator before the first submission; a duplicate delivery does not
