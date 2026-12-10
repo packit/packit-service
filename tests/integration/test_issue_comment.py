@@ -10,6 +10,7 @@ from celery.canvas import Signature, group
 from flexmock import flexmock
 from ogr.abstract import GitTag, PRStatus
 from ogr.read_only import PullRequestReadOnly
+from ogr.services.forgejo import ForgejoProject
 from ogr.services.github import GithubProject, GithubRelease
 from ogr.services.gitlab import GitlabProject, GitlabRelease
 from ogr.services.pagure import PagureProject
@@ -21,7 +22,7 @@ from packit.local_project import LocalProject, LocalProjectBuilder
 from packit.utils.koji_helper import KojiHelper
 
 from packit_service.config import ServiceConfig
-from packit_service.constants import COMMENT_REACTION, TASK_ACCEPTED
+from packit_service.constants import COMMENT_REACTION, HELP_NOTE, TASK_ACCEPTED
 from packit_service.events import github, gitlab
 from packit_service.models import (
     BodhiUpdateGroupModel,
@@ -114,6 +115,51 @@ def test_issue_comment_help_handler_github(
     )
 
     assert first_dict_value(results["job"])["success"]
+
+
+def test_issue_comment_help_handler_forgejo(forgejo_issue_comment_added):
+    flexmock(Signature).should_receive("apply_async").once()
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+    forgejo_issue_comment_added["body"]["comment"]["body"] = "/packit help"
+
+    issue = flexmock()
+    comment = flexmock()
+    issue.should_receive("get_comment").and_return(comment)
+    comment.should_receive("add_reaction").with_args(COMMENT_REACTION).once()
+
+    packit_yaml = "{'specfile_path': 'the-specfile.spec'}"
+    flexmock(
+        ForgejoProject,
+        full_repo_name="infra/tickets",
+        get_web_url=lambda: "https://forge.fedoraproject.org/infra/tickets",
+        default_branch="main",
+        get_file_content=lambda path, ref, headers: packit_yaml,
+        get_files=lambda ref, recursive: ["foo.spec", "packit.yaml"],
+        get_releases=list,
+    )
+    flexmock(ForgejoProject).should_receive("is_private").and_return(False)
+    flexmock(ForgejoProject).should_receive("get_issue").and_return(issue)
+
+    processing_results = SteveJobs().process_message(forgejo_issue_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+    assert len(processing_results) == 1
+
+    comment_bodies = []
+    issue.should_receive("comment").replace_with(
+        lambda body, **_: comment_bodies.append(body),
+    ).once()
+
+    results = run_help_issue_handler(
+        package_config=package_config,
+        event=event_dict,
+        job_config=job_config,
+    )
+
+    assert first_dict_value(results["job"])["success"]
+    assert "usage: /packit" in comment_bodies[0]
+    assert HELP_NOTE in comment_bodies[0]
 
 
 def mock_release_class(release_class, project_class, **kwargs):

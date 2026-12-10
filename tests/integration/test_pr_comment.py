@@ -12,6 +12,7 @@ from celery.canvas import group as celery_group
 from flexmock import flexmock
 from github.MainClass import Github
 from ogr.abstract import AuthMethod, CommitStatus
+from ogr.services.forgejo import ForgejoProject
 from ogr.services.github import GithubProject, GithubService
 from ogr.services.pagure import PagureProject
 from ogr.utils import RequestResponse
@@ -40,6 +41,7 @@ from packit_service.constants import (
     DOCS_HOW_TO_CONFIGURE_URL,
     DOCS_VALIDATE_CONFIG,
     DOCS_VALIDATE_HOOKS,
+    HELP_NOTE,
     SANDCASTLE_WORK_DIR,
     TASK_ACCEPTED,
 )
@@ -404,6 +406,50 @@ def test_pr_comment_help_handler_pagure(pagure_pr_comment_added):
     )
 
     assert first_dict_value(results["job"])["success"]
+
+
+def test_pr_comment_help_handler_forgejo(forgejo_pr_comment_added):
+    flexmock(Signature).should_receive("apply_async").once()
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+    forgejo_pr_comment_added["body"]["comment"]["body"] = "/packit help"
+
+    pr = flexmock(target_branch="main")
+    comment = flexmock()
+    pr.should_receive("get_comment").and_return(comment)
+    comment.should_receive("add_reaction").with_args(COMMENT_REACTION).once()
+
+    packit_yaml = "{'specfile_path': 'the-specfile.spec'}"
+    flexmock(
+        ForgejoProject,
+        full_repo_name="infra/ansible",
+        get_web_url=lambda: "https://forge.fedoraproject.org/infra/ansible",
+        default_branch="main",
+        get_file_content=lambda path, ref, headers: packit_yaml,
+        get_files=lambda ref, recursive: ["foo.spec", "packit.yaml"],
+    )
+    flexmock(ForgejoProject).should_receive("is_private").and_return(False)
+    flexmock(ForgejoProject).should_receive("get_pr").and_return(pr)
+
+    processing_results = SteveJobs().process_message(forgejo_pr_comment_added)
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+    assert len(processing_results) == 1
+
+    comment_bodies = []
+    pr.should_receive("comment").replace_with(
+        lambda body, **_: comment_bodies.append(body),
+    ).once()
+
+    results = run_help_pr_handler(
+        package_config=package_config,
+        event=event_dict,
+        job_config=job_config,
+    )
+
+    assert first_dict_value(results["job"])["success"]
+    assert "usage: /packit" in comment_bodies[0]
+    assert HELP_NOTE in comment_bodies[0]
 
 
 @pytest.mark.parametrize(
