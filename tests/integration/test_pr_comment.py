@@ -833,6 +833,77 @@ def test_pr_comment_wrong_packit_command_handler(
     assert results["details"]["msg"] == "No Packit command found in the comment."
 
 
+@pytest.mark.parametrize(
+    "mock_pr_comment_functionality",
+    (
+        [
+            [
+                {
+                    "trigger": "pull_request",
+                    "job": "copr_build",
+                    "targets": [
+                        "fedora-rawhide-x86_64",
+                    ],
+                },
+            ],
+        ]
+    ),
+    indirect=True,
+)
+def test_pr_comment_no_reaction_when_job_not_in_config(
+    mock_pr_comment_functionality,
+    pr_build_comment_event,
+):
+    event = copy.deepcopy(pr_build_comment_event)
+    event["comment"]["body"] = "/packit test"
+
+    flexmock(GithubProject).should_receive("is_private").and_return(False)
+    pr = flexmock(head_commit="12345")
+    flexmock(GithubProject).should_receive("get_pr").and_return(pr)
+    comment = flexmock()
+    flexmock(pr).should_receive("get_comment").and_return(comment)
+    flexmock(comment).should_receive("add_reaction").never()
+    flexmock(Pushgateway).should_receive("push").times(1).and_return()
+
+    results = SteveJobs().process_message(event)
+    assert results == []
+
+
+@pytest.mark.parametrize(
+    "mock_pr_comment_functionality",
+    (
+        [
+            [
+                {
+                    "trigger": "pull_request",
+                    "job": "copr_build",
+                    "packit_instances": ["dev"],
+                    "targets": [
+                        "fedora-rawhide-x86_64",
+                    ],
+                },
+            ],
+        ]
+    ),
+    indirect=True,
+)
+def test_pr_comment_no_reaction_when_packit_instances_mismatch(
+    mock_pr_comment_functionality,
+    pr_build_comment_event,
+):
+    flexmock(GithubProject).should_receive("is_private").and_return(False)
+    pr = flexmock(head_commit="12345")
+    flexmock(GithubProject).should_receive("get_pr").and_return(pr)
+    comment = flexmock()
+    flexmock(pr).should_receive("get_comment").and_return(comment)
+    flexmock(comment).should_receive("add_reaction").never()
+    flexmock(celery_group).should_receive("apply_async").once()
+    flexmock(Pushgateway).should_receive("push").times(1).and_return()
+
+    results = SteveJobs().process_message(pr_build_comment_event)
+    assert results == []
+
+
 def test_pr_test_command_handler(
     add_pull_request_event_with_pr_id_9,
     pr_embedded_command_comment_event,
