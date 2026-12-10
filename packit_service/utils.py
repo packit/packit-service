@@ -284,7 +284,9 @@ class CommentHelpFormatter(RawTextHelpFormatter):
             sep=",",
             max_line_length=self._max_line_length,
         )
-        if self._epilog is not None:
+        # ArgumentParser.add_subparsers builds subparser prog via add_usage + format_help
+        # with no sections; avoid wrapping that internal prog string in code fences.
+        if self._has_sections:
             return self.format_comment_body(body, self._epilog)
         return body
 
@@ -328,13 +330,10 @@ def get_subcommand_help(parser: argparse.ArgumentParser, command: str) -> str | 
 
     subparser = subparsers.choices[command]
     if not subparser._actions:
-        body = f"{subparser.prog} has no sub-arguments.\n"
-        if parser.epilog is not None:
-            return CommentHelpFormatter.format_comment_body(
-                body.rstrip("\n"),
-                parser.epilog,
-            )
-        return body
+        return CommentHelpFormatter.format_comment_body(
+            f"{subparser.prog} has no sub-arguments.",
+            parser.epilog,
+        )
 
     if subparser.epilog is None and parser.epilog is not None:
         original_epilog = subparser.epilog

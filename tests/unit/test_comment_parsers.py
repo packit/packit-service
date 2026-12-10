@@ -338,7 +338,8 @@ def test_test_eln_branch_comment_fedora_ci(comment_parser_fedora_ci):
 def test_subcommand_help_lists_sub_arguments():
     help_text = get_subcommand_help(get_comment_parser(prog="/packit"), "copr-build")
 
-    assert help_text.startswith("usage: /packit copr-build")
+    assert help_text.startswith("```\nusage: /packit copr-build")
+    assert help_text.endswith("\n```")
     assert "--help" not in help_text
     assert "--commit" in help_text
     assert "--release" in help_text
@@ -353,7 +354,7 @@ def test_subcommand_help_resolves_alias():
 def test_subcommand_help_without_sub_arguments():
     help_text = get_subcommand_help(get_comment_parser(prog="/packit"), "rebuild-failed")
 
-    assert help_text == "/packit rebuild-failed has no sub-arguments.\n"
+    assert help_text == "```\n/packit rebuild-failed has no sub-arguments.\n```"
 
 
 def test_subcommand_help_unknown_command():
@@ -366,8 +367,16 @@ def test_subcommand_help_fedora_ci():
     )
     help_text = get_subcommand_help(parser, "test")
 
-    assert help_text.startswith("usage: /packit-ci test")
+    assert help_text.startswith("```\nusage: /packit-ci test")
+    assert help_text.endswith("\n```")
     assert "--target" in help_text
+
+
+def test_comment_help_formatter_wraps_body_without_epilog():
+    formatted = get_comment_parser(prog="/packit").format_help()
+
+    assert formatted.startswith("```\nusage: /packit")
+    assert formatted.endswith("\n```")
 
 
 def test_comment_help_formatter_wraps_body_and_appends_epilog():
@@ -380,7 +389,7 @@ def test_comment_help_formatter_wraps_body_and_appends_epilog():
     assert formatted.startswith("```\nusage: /packit")
     assert formatted.endswith(f"\n```\n{epilog}")
     code_block = formatted.split("```\n", 1)[1].rsplit("\n```", 1)[0]
-    assert all(len(line) <= COMMENT_MAX_LINE_LENGTH + 1 for line in code_block.splitlines())
+    assert all(len(line) <= COMMENT_MAX_LINE_LENGTH for line in code_block.splitlines())
 
 
 def test_subcommand_help_with_epilog_formats_comment_body():
