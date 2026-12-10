@@ -770,6 +770,7 @@ class SteveJobs:
 
         allowlist = AllowlistChecker(service_config=self.service_config)
         processing_results: list[TaskResults] = []
+        reaction_added = False
 
         statuses_check_feedback: list[datetime] = []
         for handler_kls in handler_classes:
@@ -796,6 +797,18 @@ class SteveJobs:
                     )
                     for job_config in job_configs
                 ]
+
+            if (
+                not reaction_added
+                and isinstance(self.event, abstract.comment.CommentEvent)
+                and not isinstance(self.event, (pagure.pr.Comment, abstract.comment.Commit))
+                and any(
+                    self.service_config.deployment in job_config.packit_instances
+                    for job_config in job_configs
+                )
+            ):
+                self.event.comment_object.add_reaction(COMMENT_REACTION)
+                reaction_added = True
 
             processing_results.extend(
                 self.create_tasks(job_configs, handler_kls, statuses_check_feedback),
@@ -1100,12 +1113,6 @@ class SteveJobs:
 
             command = arguments.command
             handlers_triggered_by_job = get_handlers_for_command(command)
-
-            if handlers_triggered_by_job and not isinstance(
-                self.event,
-                (pagure.pr.Comment, abstract.comment.Commit),
-            ):
-                self.event.comment_object.add_reaction(COMMENT_REACTION)
 
         if isinstance(self.event, github.check.Rerun):
             handlers_triggered_by_job = get_handlers_for_check_rerun(

@@ -9,6 +9,7 @@ from flexmock import flexmock
 from ogr.exceptions import GithubAppNotInstalledError
 from packit.config import (
     CommonPackageConfig,
+    Deployment,
     JobConfig,
     JobConfigTriggerType,
     JobType,
@@ -1163,12 +1164,6 @@ def test_get_handlers_for_comment_event(
     )
 
     event = Event()
-    if result:
-        comment_object = flexmock()
-        event._comment_object = comment_object
-        flexmock(comment_object).should_receive("add_reaction").with_args(
-            COMMENT_REACTION,
-        ).once()
 
     event_handlers = set(SteveJobs(event).get_handlers_for_event())
     assert event_handlers == result
@@ -2567,11 +2562,6 @@ def test_get_handlers_triggered_by_comment(
             self.comment = comment
 
     event = Event()
-    comment_object = flexmock()
-    event._comment_object = comment_object
-    flexmock(comment_object).should_receive("add_reaction").with_args(
-        COMMENT_REACTION,
-    ).once()
 
     flexmock(ServiceConfig).should_receive("get_service_config").and_return(
         ServiceConfig(comment_command_prefix=packit_comment_command_prefix),
@@ -3638,3 +3628,138 @@ def test_unapproved_jobs():
     assert all(not result["success"] for result in results), (
         "all of them must've failed the permission check"
     )
+
+
+def test_no_reaction_when_no_matching_handlers():
+    comment_object = flexmock()
+    flexmock(comment_object).should_receive("add_reaction").never()
+
+    class Event(github.pr.Comment):
+        def __init__(self):
+            self.comment = "/packit test"
+            self._comment_object = comment_object
+            self._db_project_object = None
+
+    event = Event()
+    flexmock(event).should_receive("get_dict").and_return({})
+    jobs = SteveJobs(event)
+    jobs._service_config = flexmock(comment_command_prefix="/packit")
+
+    flexmock(jobs).should_receive("is_packit_config_present").and_return(True)
+    flexmock(jobs).should_receive("get_handlers_for_event").and_return(set())
+
+    assert jobs.process_jobs() == []
+
+
+def test_no_reaction_when_unapproved_jobs():
+    comment_object = flexmock()
+    flexmock(comment_object).should_receive("add_reaction").never()
+
+    class Event(github.pr.Comment):
+        def __init__(self):
+            self.comment = "/packit build"
+            self._comment_object = comment_object
+            self._db_project_object = None
+
+        @property
+        def packages_config(self):
+            return None
+
+        @property
+        def project(self):
+            return flexmock()
+
+    event = Event()
+    flexmock(event).should_receive("get_dict").and_return({})
+    jobs = SteveJobs(event)
+    jobs._service_config = flexmock(comment_command_prefix="/packit")
+
+    flexmock(jobs).should_receive("is_packit_config_present").and_return(True)
+    flexmock(jobs).should_receive("get_handlers_for_event").and_return({CoprBuildHandler})
+    flexmock(jobs).should_receive("get_config_for_handler_kls").and_return([None])
+    flexmock(AllowlistChecker).should_receive("check_and_report").and_return(False)
+
+    results = jobs.process_jobs()
+    assert len(results) == 1
+    assert not results[0]["success"]
+
+
+def test_no_reaction_when_packit_instances_mismatch():
+    comment_object = flexmock()
+    flexmock(comment_object).should_receive("add_reaction").never()
+
+    class Event(github.pr.Comment):
+        def __init__(self):
+            self.comment = "/packit build"
+            self._comment_object = comment_object
+            self._db_project_object = None
+
+        @property
+        def packages_config(self):
+            return None
+
+        @property
+        def db_project_event(self):
+            return None
+
+        @property
+        def project(self):
+            return flexmock()
+
+    event = Event()
+    flexmock(event).should_receive("get_dict").and_return({})
+    jobs = SteveJobs(event)
+    jobs._service_config = flexmock(
+        comment_command_prefix="/packit",
+        deployment=Deployment.prod,
+    )
+
+    job_config = flexmock(packit_instances=[Deployment.stg])
+    flexmock(jobs).should_receive("is_packit_config_present").and_return(True)
+    flexmock(jobs).should_receive("get_handlers_for_event").and_return({CoprBuildHandler})
+    flexmock(jobs).should_receive("get_config_for_handler_kls").and_return([job_config])
+    flexmock(AllowlistChecker).should_receive("check_and_report").and_return(True)
+    flexmock(jobs).should_receive("push_statuses_metrics").once()
+
+    assert jobs.process_jobs() == []
+
+
+def test_reaction_added_when_task_created():
+    comment_object = flexmock()
+    flexmock(comment_object).should_receive("add_reaction").with_args(COMMENT_REACTION).once()
+
+    class Event(github.pr.Comment):
+        def __init__(self):
+            self.comment = "/packit build"
+            self._comment_object = comment_object
+            self._db_project_object = None
+
+        @property
+        def packages_config(self):
+            return None
+
+        @property
+        def db_project_event(self):
+            return None
+
+        @property
+        def project(self):
+            return flexmock()
+
+    event = Event()
+    jobs = SteveJobs(event)
+    jobs._service_config = flexmock(
+        comment_command_prefix="/packit",
+        deployment=Deployment.prod,
+    )
+
+    job_config = flexmock(packit_instances=[Deployment.prod])
+    task_result = flexmock()
+    flexmock(jobs).should_receive("is_packit_config_present").and_return(True)
+    flexmock(jobs).should_receive("get_handlers_for_event").and_return({CoprBuildHandler})
+    flexmock(jobs).should_receive("get_config_for_handler_kls").and_return([job_config])
+    flexmock(AllowlistChecker).should_receive("check_and_report").and_return(True)
+    flexmock(jobs).should_receive("create_tasks").and_return([task_result])
+    flexmock(jobs).should_receive("push_statuses_metrics").once()
+
+    assert jobs.process_jobs() == [task_result]
