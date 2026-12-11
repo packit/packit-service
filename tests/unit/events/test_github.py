@@ -900,3 +900,10 @@ def test_parse_push_to_existing_branch(github_push_to_existing_branch):
     assert isinstance(event_object.project, GithubProject)
     assert event_object.project.full_repo_name == "flightctl/flightctl"
     assert not event_object.base_project
+
+
+def test_parse_issue_comment_from_packit_itself(github_issue_comment_propose_downstream):
+    """Packit must not react to its own comment on an issue (packit-service#3240)."""
+    github_issue_comment_propose_downstream["comment"]["user"]["login"] = "packit-as-a-service[bot]"
+
+    assert Parser.parse_issue_comment_event(github_issue_comment_propose_downstream) is None

@@ -677,6 +677,9 @@ class Parser:
         if not user_login:
             logger.warning("No Github login name from event.")
             return None
+        if user_login in {"packit-as-a-service[bot]", "packit-as-a-service-stg[bot]"}:
+            logger.debug("Our own comment.")
+            return None
 
         target_repo = nested_get(event, "repository", "full_name")
         logger.info(f"Target repo: {target_repo}.")
@@ -797,6 +800,10 @@ class Parser:
         actor = nested_get(event, "user", "username")
         if not actor:
             logger.warning("No Gitlab username from event.")
+            return None
+
+        if actor in {"packit-as-a-service", "packit-as-a-service-stg"}:
+            logger.debug("Our own comment.")
             return None
 
         return gitlab.issue.Comment(
@@ -2087,6 +2094,11 @@ class Parser:
 
         if not user_login:
             logger.warning("No user login in comment.")
+            return None
+        # The same account names as the Pagure parser: a Packit comment on a
+        # dist-git issue or PR must not be parsed as a command (packit-service#3240).
+        if user_login in {"packit", "packit-stg"}:
+            logger.debug("Our own comment.")
             return None
 
         if is_pr:
