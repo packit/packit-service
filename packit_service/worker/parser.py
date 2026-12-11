@@ -2095,6 +2095,11 @@ class Parser:
         if not user_login:
             logger.warning("No user login in comment.")
             return None
+        # The same account names as the Pagure parser: a Packit comment on a
+        # dist-git issue or PR must not be parsed as a command (packit-service#3240).
+        if user_login in {"packit", "packit-stg"}:
+            logger.debug("Our own comment.")
+            return None
 
         if is_pr:
             base_ref = nested_get(payload, "pull_request", "head", "ref")
