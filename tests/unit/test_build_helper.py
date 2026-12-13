@@ -20,13 +20,18 @@ from packit.local_project import LocalProject
 from packit.utils.repo import RepositoryCache
 
 from packit_service.config import ServiceConfig
+from packit_service.constants import DOCS_TESTING_FARM
 from packit_service.models import ProjectEventModelType
 from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
 
 # packit.config.aliases.get_aliases() return value example
 from packit_service.worker.helpers.testing_farm import TestingFarmJobHelper
-from packit_service.worker.reporting import DuplicateCheckMode, StatusReporter
+from packit_service.worker.reporting import (
+    BaseCommitStatus,
+    DuplicateCheckMode,
+    StatusReporter,
+)
 
 ALIASES = {
     "fedora-development": [Distro("fedora-33", "f33"), Distro("fedora-rawhide", "rawhide")],
@@ -3073,3 +3078,339 @@ def test_notify_about_failure_if_configured(failure_comment, kwargs, result_comm
         duplicate_check=DuplicateCheckMode.check_last_comment,
     )
     copr_build_helper.notify_about_failure_if_configured(**kwargs)
+
+
+def _make_copr_build_helper(jobs, selected_job_index=0):
+    db_project_object = flexmock(
+        job_config_trigger_type=JobConfigTriggerType.pull_request,
+        project_event_model_type=ProjectEventModelType.pull_request,
+    )
+    helper = CoprBuildJobHelper(
+        service_config=ServiceConfig.get_service_config(),
+        package_config=PackageConfig(
+            jobs=jobs,
+            packages={"package": CommonPackageConfig()},
+        ),
+        job_config=jobs[selected_job_index],
+        project=flexmock(
+            service=flexmock(instance_url="https://github.com"),
+            namespace="packit",
+            repo="testing_package",
+            default_branch="main",
+        ),
+        metadata=flexmock(pr_id=1, commit_sha="deadbeef", identifier="1"),
+        db_project_event=flexmock(id=1)
+        .should_receive("get_project_event_object")
+        .and_return(db_project_object)
+        .mock(),
+    )
+    helper._api = flexmock(
+        copr_helper=CoprHelper(helper.service_config),
+    )
+    return helper
+
+
+@pytest.mark.parametrize(
+    "jobs,expected_matched,expected_unmatched,use_all_build_jobs",
+    [
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["rhel-9-x86_64", "rhel-10-x86_64"],
+                            use_internal_tf=True,
+                        ),
+                    },
+                ),
+            ],
+            set(),
+            {"rhel-9-x86_64", "rhel-10-x86_64"},
+            False,
+            id="complete_mismatch",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "epel-9-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "rhel-9-x86_64"],
+                        ),
+                    },
+                ),
+            ],
+            {"fedora-40-x86_64"},
+            {"rhel-9-x86_64"},
+            False,
+            id="partial_mismatch",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets={
+                                "epel-9-x86_64": {"distros": ["rhel-9"]},
+                                "epel-10-x86_64": {"distros": ["rhel-10"]},
+                            },
+                            use_internal_tf=True,
+                        ),
+                    },
+                ),
+            ],
+            {"rhel-9-x86_64", "rhel-10-x86_64"},
+            set(),
+            False,
+            id="valid_distros_mapping",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            identifier="fedora",
+                            _targets=["fedora-40-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            identifier="epel",
+                            _targets=["epel-9-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "epel-9-x86_64"],
+                        ),
+                    },
+                ),
+            ],
+            {"fedora-40-x86_64", "centos-stream-9-x86_64"},
+            set(),
+            True,
+            id="multiple_copr_build_jobs",
+        ),
+    ],
+)
+def test_split_test_targets_by_build_match(
+    jobs,
+    expected_matched,
+    expected_unmatched,
+    use_all_build_jobs,
+):
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    helper = _make_copr_build_helper(jobs)
+    test_job = jobs[-1]
+    build_chroots = helper.all_build_jobs_targets() if use_all_build_jobs else None
+
+    matched, unmatched = helper._split_test_targets_by_build_match(
+        test_job,
+        build_chroots=build_chroots,
+    )
+    assert matched == expected_matched
+    assert unmatched == expected_unmatched
+
+
+def test_all_build_jobs_targets_includes_custom_copr_and_filters_triggers():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="fedora",
+                    _targets=["fedora-40-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="custom",
+                    owner="custom-owner",
+                    project="custom-proj",
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.commit,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["fedora-rawhide-x86_64"],
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    flexmock(CoprHelper).should_receive("get_chroots").with_args(
+        owner="custom-owner",
+        project="custom-proj",
+    ).and_return({"epel-9-x86_64"}).once()
+
+    helper = _make_copr_build_helper(jobs)
+    assert helper.all_build_jobs_targets() == {"fedora-40-x86_64", "epel-9-x86_64"}
+
+
+def test_report_unmatched_test_targets_complete_mismatch():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["rhel-9-x86_64", "rhel-10-x86_64"],
+                    use_internal_tf=True,
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    helper = _make_copr_build_helper(jobs)
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    helper.report_status_to_all_test_jobs(
+        description="Waiting for RPMs to be built...",
+        state=BaseCommitStatus.pending,
+        url="https://dashboard.localhost/jobs/srpm/1",
+    )
+    assert reported == []
+
+    helper.report_unmatched_test_targets()
+    assert len(reported) == 2
+    by_check = {call["check_names"]: call for call in reported}
+    assert set(by_check) == {
+        "testing-farm:rhel-9-x86_64",
+        "testing-farm:rhel-10-x86_64",
+    }
+    rhel9 = by_check["testing-farm:rhel-9-x86_64"]
+    assert rhel9["state"] == BaseCommitStatus.error
+    assert rhel9["url"] == DOCS_TESTING_FARM
+    assert rhel9["description"] == "Test target 'rhel-9-x86_64' does not match any build chroot."
+    assert "`epel-10-x86_64`, `epel-9-x86_64`" in rhel9["markdown_content"]
+    assert "- rhel-9" in rhel9["markdown_content"]
+
+
+def test_report_unmatched_test_targets_mapped_chroot_and_ignored_jobs():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["fedora-40-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets={
+                        "epel-9-x86_64": {"distros": ["rhel-9"]},
+                    },
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            skip_build=True,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="skip-build",
+                    _targets=["rhel-10-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            manual_trigger=True,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="manual",
+                    _targets=["rhel-10-x86_64"],
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    helper = _make_copr_build_helper(jobs)
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    helper.report_unmatched_test_targets()
+    assert len(reported) == 1
+    call = reported[0]
+    assert call["check_names"] == "testing-farm:rhel-9-x86_64"
+    assert call["state"] == BaseCommitStatus.error
+    assert call["url"] == DOCS_TESTING_FARM
+    assert (
+        call["description"]
+        == "Test target 'rhel-9-x86_64' (chroot 'epel-9-x86_64') does not match any build chroot."
+    )
+    assert "`rhel-9-x86_64` (mapped from `epel-9-x86_64`)" in call["markdown_content"]
+    assert "(`fedora-40-x86_64`)" in call["markdown_content"]

@@ -22,7 +22,7 @@ from sandcastle import SandcastleTimeoutReached
 
 from packit_service import sentry_integration
 from packit_service.config import ServiceConfig
-from packit_service.constants import FAILURE_COMMENT_MESSAGE_VARIABLES
+from packit_service.constants import DOCS_TESTING_FARM, FAILURE_COMMENT_MESSAGE_VARIABLES
 from packit_service.events.event_data import EventData
 from packit_service.models import (
     BuildStatus,
@@ -478,6 +478,28 @@ class BaseBuildJobHelper(BaseJobHelper):
             template=self.job_build_or_job_config.status_name_template,
         )
 
+    def get_test_check_for_test_job(
+        self,
+        target: str,
+        test_job_config: JobConfig,
+    ) -> str:
+        """Return the full commit status check name for a test target.
+
+        Args:
+            target: Test target name (e.g. ``fedora-rawhide-x86_64``).
+            test_job_config: Test job configuration.
+
+        Returns:
+            Full commit status check name.
+        """
+        return self.get_test_check_cls(
+            target,
+            self.project_event_identifier_for_status,
+            test_job_config.identifier,
+            package=self.get_package_name(),
+            template=test_job_config.status_name_template,
+        )
+
     def test_check_names_for_test_job(self, test_job_config: JobConfig) -> list[str]:
         """
         List of full names of the commit statuses for a particular test job.
@@ -485,15 +507,66 @@ class BaseBuildJobHelper(BaseJobHelper):
         e.g. ["testing-farm:fedora-rawhide-x86_64"]
         """
         return [
-            self.get_test_check_cls(
-                target,
-                self.project_event_identifier_for_status,
-                test_job_config.identifier,
-                package=self.get_package_name(),
-                template=test_job_config.status_name_template,
-            )
+            self.get_test_check_for_test_job(target, test_job_config)
             for target in self.tests_targets_for_test_job(test_job_config)
         ]
+
+    def _is_test_job_triggered_with_build(self, test_job: JobConfig) -> bool:
+        """Return whether a test job runs automatically alongside a build."""
+        return (
+            not test_job.skip_build
+            and not test_job.manual_trigger
+            and self.test_job_labels_match(test_job)
+        )
+
+    def _valid_build_targets_for_job(self, build_job: JobConfig) -> set[str]:
+        """Return valid build targets for the given build job configuration."""
+        if build_job == self.job_build:
+            return self.build_targets_all
+        return build_job.targets or {DEFAULT_VERSION}
+
+    def all_build_jobs_targets(self) -> set[str]:
+        """Return all valid build targets across matching build jobs."""
+        targets = set(self.build_targets_all)
+        if not self.package_config:
+            return targets
+
+        for job in self.package_config.jobs:
+            if (
+                job != self.job_build
+                and job.type == self.job_type_build
+                and self.is_job_config_trigger_matching(job)
+            ):
+                targets.update(self._valid_build_targets_for_job(job))
+        return targets
+
+    def _split_test_targets_by_build_match(
+        self,
+        test_job_config: JobConfig,
+        build_chroots: Optional[set[str]] = None,
+    ) -> tuple[set[str], set[str]]:
+        """Split test targets into build-matched and unmatched sets.
+
+        Args:
+            test_job_config: Test job configuration to inspect.
+            build_chroots: Build chroots to match against. Defaults to
+                ``self.build_targets_all``.
+
+        Returns:
+            Tuple of ``(matched_targets, unmatched_targets)``.
+        """
+        test_targets = self.tests_targets_for_test_job(test_job_config)
+        if not self.job_build:
+            return test_targets, set()
+
+        available_chroots = build_chroots if build_chroots is not None else self.build_targets_all
+        matched_targets = set()
+        for chroot in self.build_targets_for_test_job(test_job_config) & available_chroots:
+            matched_targets.update(
+                self.build_target2test_targets_for_test_job(chroot, test_job_config),
+            )
+
+        return test_targets & matched_targets, test_targets - matched_targets
 
     def create_srpm_if_needed(self) -> Optional[TaskResults]:
         """
@@ -711,14 +784,24 @@ class BaseBuildJobHelper(BaseJobHelper):
         links_to_external_services: Optional[dict[str, str]] = None,
         update_feedback_time: Optional[Callable] = None,
     ) -> None:
+        build_chroots: Optional[set[str]] = None
         for test_job in self.job_tests_all:
-            if (
-                test_job.skip_build
-                or test_job.manual_trigger
-                or not self.test_job_labels_match(test_job)
-            ):
+            if not self._is_test_job_triggered_with_build(test_job):
                 continue
-            check_names = self.test_check_names_for_test_job(test_job)
+
+            if self.job_build and build_chroots is None:
+                build_chroots = self.build_targets_all
+
+            matched_targets, _ = self._split_test_targets_by_build_match(
+                test_job,
+                build_chroots=build_chroots,
+            )
+            check_names = [
+                self.get_test_check_for_test_job(target, test_job)
+                for target in sorted(matched_targets)
+            ]
+            if not check_names:
+                continue
             self._report(
                 description=description,
                 state=state,
@@ -728,6 +811,84 @@ class BaseBuildJobHelper(BaseJobHelper):
                 links_to_external_services=links_to_external_services,
                 update_feedback_time=update_feedback_time,
             )
+
+    def report_unmatched_test_target(
+        self,
+        target: str,
+        build_target: str,
+        test_job: JobConfig,
+        configured_chroots: Optional[set[str]] = None,
+    ) -> None:
+        """Report an error status for a test target with no matching build chroot.
+
+        Args:
+            target: Unmatched test target (e.g. ``rhel-9-x86_64``).
+            build_target: Build chroot expected by the test target.
+            test_job: Test job configuration owning the target.
+            configured_chroots: Build job chroots to include in the message.
+        """
+        chroots = configured_chroots if configured_chroots is not None else self.build_targets_all
+        chroots_str = ", ".join(f"`{chroot}`" for chroot in sorted(chroots)) or "none"
+        target_detail = (
+            f"`{target}`"
+            if build_target == target
+            else f"`{target}` (mapped from `{build_target}`)"
+        )
+        target_label = (
+            f"'{target}'" if build_target == target else f"'{target}' (chroot '{build_target}')"
+        )
+        description = f"Test target {target_label} does not match any build chroot."
+        distro = target.rsplit("-", 1)[0]
+        markdown_content = (
+            f"Test target {target_detail} requires a build for chroot `{build_target}`, "
+            f"which is not among the build job's chroots ({chroots_str}).\n\n"
+            "Add the missing chroot to the build job's `targets`, or map an existing "
+            "build chroot to the target distro using `distros` in your `tests` job "
+            "configuration, for example:\n\n"
+            "```yaml\n"
+            "targets:\n"
+            "  <build-chroot>:\n"
+            "    distros:\n"
+            f"      - {distro}\n"
+            "```\n\n"
+            f"For more details, see [the Testing Farm documentation]({DOCS_TESTING_FARM}).\n"
+        )
+        self._report(
+            description=description,
+            state=BaseCommitStatus.error,
+            url=DOCS_TESTING_FARM,
+            check_names=self.get_test_check_for_test_job(target, test_job),
+            markdown_content=markdown_content,
+        )
+
+    def report_unmatched_test_targets(self) -> None:
+        """Report error statuses for test targets with no matching build chroot."""
+        if not self.package_config or not self.job_build:
+            return
+
+        all_build_targets: Optional[set[str]] = None
+        for test_job in self.job_tests_all:
+            if not self._is_test_job_triggered_with_build(test_job):
+                continue
+
+            if all_build_targets is None:
+                all_build_targets = self.all_build_jobs_targets()
+
+            _, unmatched_targets = self._split_test_targets_by_build_match(
+                test_job,
+                build_chroots=all_build_targets,
+            )
+            for target in sorted(unmatched_targets):
+                build_target = self.test_target2build_target_for_test_job(
+                    target,
+                    test_job,
+                )
+                self.report_unmatched_test_target(
+                    target=target,
+                    build_target=build_target,
+                    test_job=test_job,
+                    configured_chroots=all_build_targets,
+                )
 
     def report_status_to_build_for_chroot(
         self,
@@ -762,12 +923,9 @@ class BaseBuildJobHelper(BaseJobHelper):
         update_feedback_time: Optional[Callable] = None,
     ) -> None:
         for test_job in self.job_tests_all:
-            if (
-                not test_job.skip_build
-                and not test_job.manual_trigger
-                and self.test_job_labels_match(test_job)
-                and chroot in self.build_targets_for_test_job(test_job)
-            ):
+            if self._is_test_job_triggered_with_build(
+                test_job
+            ) and chroot in self.build_targets_for_test_job(test_job):
                 test_targets = self.build_target2test_targets_for_test_job(
                     chroot,
                     test_job,
