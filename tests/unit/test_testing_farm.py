@@ -15,6 +15,7 @@ from packit.config import (
     JobType,
     PackageConfig,
 )
+from packit.config.aliases import get_build_targets
 from packit.config.common_package_config import Deployment
 from packit.copr_helper import CoprHelper
 from packit.local_project import LocalProject
@@ -22,6 +23,7 @@ from packit.local_project import LocalProject
 import packit_service.models
 import packit_service.service.urls as urls
 from packit_service.config import ServiceConfig
+from packit_service.constants import DOCS_TESTING_FARM
 from packit_service.events.event_data import (
     EventData,
 )
@@ -2690,3 +2692,229 @@ class TestTestingFarmClientRetry:
         assert "GET" in allowed
         assert "POST" in allowed
         assert "DELETE" in allowed
+
+
+def _make_tf_handler(jobs, test_job_index=-1):
+    package_config = PackageConfig(
+        jobs=jobs,
+        packages={"package": CommonPackageConfig()},
+    )
+    event = {
+        "event_type": "github.pr.Comment",
+        "commit_sha": "1111111111111111111111111111111111111111",
+        "pr_id": 1,
+        "project_url": "https://github.com/packit/ogr",
+        "comment": "/packit test",
+    }
+    handler = TestingFarmHandler(
+        package_config=package_config,
+        job_config=jobs[test_job_index],
+        event=event,
+        celery_task=flexmock(request=flexmock(retries=0)),
+    )
+    db_project_object = flexmock(
+        job_config_trigger_type=JobConfigTriggerType.pull_request,
+        project_event_model_type=ProjectEventModelType.pull_request,
+        id=11,
+    )
+    handler._db_project_object = db_project_object
+    handler._db_project_event = (
+        flexmock(id=1, type=ProjectEventModelType.pull_request, event_id=11)
+        .should_receive("get_project_event_object")
+        .and_return(db_project_object)
+        .mock()
+    )
+    flexmock(handler).should_receive("project").and_return(
+        flexmock(
+            service=flexmock(instance_url="https://github.com", hostname="github.com"),
+            namespace="packit",
+            repo="ogr",
+        )
+        .should_receive("get_web_url")
+        .and_return("https://github.com/packit/ogr")
+        .mock(),
+    )
+    return handler
+
+
+def test_run_with_copr_builds_reports_unmatched_test_target():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            manual_trigger=True,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["rhel-9-x86_64"],
+                    use_internal_tf=True,
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    flexmock(TFJobHelper).should_receive("get_latest_copr_build").with_args(
+        target="rhel-9-x86_64",
+        commit_sha="1111111111111111111111111111111111111111",
+    ).and_return(None).once()
+    flexmock(TFJobHelper).should_receive("report_status_to_tests_for_chroot").never()
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    handler = _make_tf_handler(jobs)
+    failed = {}
+    handler.run_with_copr_builds(targets=["rhel-9-x86_64"], failed=failed)
+
+    assert failed == {}
+    assert len(reported) == 1
+    assert reported[0]["check_names"] == "testing-farm:rhel-9-x86_64"
+    assert reported[0]["state"] == BaseCommitStatus.error
+    assert reported[0]["url"] == DOCS_TESTING_FARM
+    assert reported[0]["description"] == (
+        "Test target 'rhel-9-x86_64' does not match any build chroot."
+    )
+    assert "`epel-10-x86_64`, `epel-9-x86_64`" in reported[0]["markdown_content"]
+
+
+def test_run_with_copr_builds_partial_mismatch_with_mapped_target():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["fedora-40-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets={
+                        "fedora-40-x86_64": {},
+                        "epel-9-x86_64": {"distros": ["rhel-9"]},
+                    },
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+
+    copr_build = flexmock(
+        id=42,
+        status=BuildStatus.success,
+        group_of_targets=flexmock(runs=[flexmock(test_run_group=None)]),
+    )
+    flexmock(TFJobHelper).should_receive("get_latest_copr_build").with_args(
+        target="fedora-40-x86_64",
+        commit_sha="1111111111111111111111111111111111111111",
+    ).and_return(copr_build).once()
+    flexmock(TFJobHelper).should_receive("get_latest_copr_build").with_args(
+        target="epel-9-x86_64",
+        commit_sha="1111111111111111111111111111111111111111",
+    ).and_return(None).once()
+
+    test_run = flexmock(
+        copr_builds=[copr_build],
+        target="fedora-40-x86_64",
+        status=TestingFarmResult.new,
+    )
+    flexmock(PipelineModel).should_receive("create").and_return(flexmock())
+    flexmock(TFTTestRunGroupModel).should_receive("create").and_return(
+        flexmock(grouped_targets=[test_run]),
+    )
+    flexmock(TFTTestRunTargetModel).should_receive("create").and_return(test_run).once()
+    flexmock(TFJobHelper).should_receive("run_testing_farm").with_args(
+        test_run=test_run,
+        build=copr_build,
+    ).and_return(TaskResults(success=True, details={})).once()
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    handler = _make_tf_handler(jobs)
+    failed = {}
+    handler.run_with_copr_builds(
+        targets=["fedora-40-x86_64", "rhel-9-x86_64"],
+        failed=failed,
+    )
+
+    assert failed == {}
+    assert len(reported) == 1
+    assert reported[0]["check_names"] == "testing-farm:rhel-9-x86_64"
+    assert reported[0]["state"] == BaseCommitStatus.error
+    assert reported[0]["url"] == DOCS_TESTING_FARM
+    assert (
+        reported[0]["description"]
+        == "Test target 'rhel-9-x86_64' (chroot 'epel-9-x86_64') does not match any build chroot."
+    )
+
+
+def test_run_with_copr_builds_missing_build_from_second_build_job_reports_neutral():
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="fedora",
+                    _targets=["fedora-40-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    identifier="epel",
+                    _targets=["epel-9-x86_64"],
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["epel-9-x86_64"],
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    flexmock(TFJobHelper).should_receive("get_latest_copr_build").with_args(
+        target="epel-9-x86_64",
+        commit_sha="1111111111111111111111111111111111111111",
+    ).and_return(None).once()
+    flexmock(TFJobHelper).should_receive("report_unmatched_test_target").never()
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    handler = _make_tf_handler(jobs)
+    failed = {}
+    handler.run_with_copr_builds(targets=["centos-stream-9-x86_64"], failed=failed)
+
+    assert failed == {}
+    assert len(reported) == 1
+    assert reported[0]["check_names"] == "testing-farm:centos-stream-9-x86_64"
+    assert reported[0]["state"] == BaseCommitStatus.neutral
+    assert "Missing successful Copr build for this target" in reported[0]["description"]
