@@ -224,14 +224,30 @@ class TestingFarmHandler(
         targets_with_builds = {}
 
         for target in targets:
-            chroot = self.testing_farm_job_helper.test_target2build_target(target)
             if self.build_id:
+                # a retrigger is tied to one concrete Copr build/chroot.
                 copr_build = CoprBuildTargetModel.get_by_id(self.build_id)
+                chroot = copr_build.target if copr_build else None
             else:
-                copr_build = self.testing_farm_job_helper.get_latest_copr_build(
-                    target=chroot,
-                    commit_sha=self.data.commit_sha,
-                )
+                copr_build = None
+                chroot = None
+                # several chroots can map to one compose; try them in the
+                # declared preference order and fall back when unavailable
+                for candidate in self.testing_farm_job_helper.test_target2build_targets(
+                    target,
+                ):
+                    candidate_build = self.testing_farm_job_helper.get_latest_copr_build(
+                        target=candidate,
+                        commit_sha=self.data.commit_sha,
+                    )
+                    if candidate_build:
+                        copr_build = candidate_build
+                    if candidate_build and candidate_build.status not in (
+                        BuildStatus.failure,
+                        BuildStatus.error,
+                    ):
+                        chroot = candidate
+                        break
 
             if copr_build and copr_build.status not in (
                 BuildStatus.failure,
@@ -239,7 +255,7 @@ class TestingFarmHandler(
             ):
                 targets_with_builds[target] = copr_build
             else:
-                targets_without_successful_builds.add(chroot)
+                targets_without_successful_builds.add(chroot or target)
 
         # Report targets missing successful build
         if targets_without_successful_builds:
