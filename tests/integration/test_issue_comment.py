@@ -117,30 +117,30 @@ def test_issue_comment_help_handler_github(
     assert first_dict_value(results["job"])["success"]
 
 
-def test_issue_comment_help_handler_forgejo(forgejo_issue_comment_added):
+def test_issue_comment_help_handler_forgejo(forgejo_distgit_issue_comment_added):
     flexmock(Signature).should_receive("apply_async").once()
     flexmock(Pushgateway).should_receive("push").times(2).and_return()
-    forgejo_issue_comment_added["body"]["comment"]["body"] = "/packit help"
+    forgejo_distgit_issue_comment_added["body"]["comment"]["body"] = "/packit help"
 
     issue = flexmock()
     comment = flexmock()
     issue.should_receive("get_comment").and_return(comment)
     comment.should_receive("add_reaction").with_args(COMMENT_REACTION).once()
 
-    packit_yaml = "{'specfile_path': 'the-specfile.spec'}"
+    packit_yaml = "{'specfile_path': 'packit.spec'}"
     flexmock(
         ForgejoProject,
-        full_repo_name="infra/tickets",
-        get_web_url=lambda: "https://forge.fedoraproject.org/infra/tickets",
-        default_branch="main",
+        full_repo_name="rpms/packit",
+        get_web_url=lambda: "https://forgejo-src.stg.fedoraproject.org/rpms/packit",
+        default_branch="rawhide",
         get_file_content=lambda path, ref, headers: packit_yaml,
-        get_files=lambda ref, recursive: ["foo.spec", "packit.yaml"],
+        get_files=lambda ref, recursive: ["packit.spec", ".packit.yaml"],
         get_releases=list,
     )
     flexmock(ForgejoProject).should_receive("is_private").and_return(False)
     flexmock(ForgejoProject).should_receive("get_issue").and_return(issue)
 
-    processing_results = SteveJobs().process_message(forgejo_issue_comment_added)
+    processing_results = SteveJobs().process_message(forgejo_distgit_issue_comment_added)
     event_dict, _, job_config, package_config = get_parameters_from_results(
         processing_results,
     )
