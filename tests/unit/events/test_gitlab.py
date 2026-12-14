@@ -379,3 +379,10 @@ def test_parse_gitlab_pipeline(gitlab_mr_pipeline):
         flexmock(get_package_config_views=dict),
     ).once()
     assert event_object.packages_config
+
+
+def test_parse_gitlab_issue_comment_from_packit_itself(gitlab_issue_comment):
+    """Packit must not react to its own note on an issue (packit-service#3240)."""
+    gitlab_issue_comment["user"]["username"] = "packit-as-a-service"
+
+    assert Parser.parse_gitlab_issue_comment_event(gitlab_issue_comment) is None
