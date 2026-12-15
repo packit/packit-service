@@ -19,7 +19,6 @@ from packit.config import (
 from packit.config.package_config import PackageConfig
 
 from packit_service.constants import (
-    COMMENT_MAX_LINE_LENGTH,
     CONTACTS_URL,
     DOCS_APPROVAL_URL,
     DOCS_URL,
@@ -46,7 +45,6 @@ from packit_service.models import (
     GithubInstallationModel,
 )
 from packit_service.utils import (
-    break_lines_in_text,
     get_comment_parser,
     get_comment_parser_fedora_ci,
     get_packit_commands_from_comment,
@@ -384,17 +382,17 @@ class GitCommentHelpHandler(
             kwargs["supported_test_types"] = self.get_fedora_ci_tests()
 
         # Use determined parameters to create parser and epilog
-        parser = parser_func(prog=prog, description=HELP_COMMENT_DESCRIPTION, **kwargs)
         epilog = HELP_COMMENT_EPILOG.format(note=epilog_note, docs_url=docs_url)
+        parser = parser_func(
+            prog=prog,
+            description=HELP_COMMENT_DESCRIPTION,
+            epilog=epilog,
+            **kwargs,
+        )
 
-        help_text = parser.format_help()
-        if requested_subcommand:
-            help_text = get_subcommand_help(parser, requested_subcommand) or help_text
-
-        # Format and comment help message
-        body = break_lines_in_text(help_text, sep=",", max_line_length=COMMENT_MAX_LINE_LENGTH)
-        # Put body in code block to retain formatting
-        help_message = f"```\n{body}\n```\n{epilog}"
+        help_message = (
+            get_subcommand_help(parser, requested_subcommand) if requested_subcommand else None
+        ) or parser.format_help()
         self.add_comment(body=help_message)
 
         return TaskResults(success=True, details={"msg": help_message})
