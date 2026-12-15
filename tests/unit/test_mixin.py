@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import time
+from pathlib import Path
 from typing import Optional
 
 import pytest
@@ -10,8 +11,10 @@ from ogr.abstract import GitProject
 from packit.vm_image_build import ImageBuilder
 
 from packit_service.config import ServiceConfig
+from packit_service.constants import SANDCASTLE_DG_REPO_DIR
 from packit_service.events.abstract.comment import Issue as AbstractIssueCommentEvent
 from packit_service.events.event_data import EventData
+from packit_service.worker import mixin as mixin_module
 from packit_service.worker.handlers.mixin import (
     GetCoprBuildJobHelperMixin,
     GetVMImageBuilderMixin,
@@ -23,6 +26,7 @@ from packit_service.worker.mixin import (
     ConfigFromEventMixin,
     GetBranchesFromIssueMixin,
     PackitAPIWithDownstreamMixin,
+    PackitAPIWithUpstreamMixin,
 )
 
 
@@ -345,3 +349,32 @@ class TestIsPackager:
         assert mixin.is_packager("nonpackager") is False
         # Only positive results are cached to avoid stale-negative denial
         assert "nonpackager" not in _PACKAGER_CACHE
+
+
+def test_PackitAPIWithUpstreamMixin_passes_full_package_config():
+    """The full package config is passed to PackitAPI next to the job config."""
+    service_config = flexmock(command_handler_work_dir="/tmp")
+    package_config = flexmock()
+    job_config = flexmock()
+
+    class Test(ConfigFromEventMixin, PackitAPIWithUpstreamMixin):
+        non_git_upstream = False
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._service_config = service_config
+            self.package_config = package_config
+            self.job_config = job_config
+            self.local_project = None
+
+    packit_api = flexmock()
+    flexmock(mixin_module).should_receive("PackitAPI").with_args(
+        service_config,
+        job_config,
+        upstream_local_project=None,
+        dist_git_clone_path=Path("/tmp") / SANDCASTLE_DG_REPO_DIR,
+        non_git_upstream=False,
+        full_package_config=package_config,
+    ).and_return(packit_api).once()
+
+    assert Test().packit_api is packit_api
