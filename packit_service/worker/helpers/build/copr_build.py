@@ -356,15 +356,50 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         Return build target to be built for a given test target
         (from configuration or from default mapping).
         """
-        for target in self.build_targets_for_test_job_all(test_job_config):
-            if test_target in self.build_target2test_targets_for_test_job(
+        return self.test_target2build_targets_for_test_job(test_target, test_job_config)[0]
+
+    def test_target2build_targets_for_test_job(
+        self,
+        test_target: str,
+        test_job_config: JobConfig,
+    ) -> list[str]:
+        """Return matching build target candidates in preference order.
+
+        The order follows the keys returned by ``get_default_tf_mapping()``:
+        static entries precede dynamically added branched EPEL entries. This
+        makes the regular EPEL chroot preferred over an ``rhel+epel`` chroot
+        when both map to the same compose, while retaining the latter as a
+        fallback when the preferred build is unavailable.
+        """
+        matching_targets = [
+            target
+            for target in self.build_targets_for_test_job_all(test_job_config)
+            if test_target
+            in self.build_target2test_targets_for_test_job(
                 target,
                 test_job_config,
-            ):
-                logger.debug(f"Build target corresponding to {test_target}: {target}")
-                return target
+            )
+        ]
 
-        return test_target
+        mapping_order = {
+            target: index
+            for index, target in enumerate(
+                get_default_tf_mapping(internal=test_job_config.use_internal_tf),
+            )
+        }
+
+        def target_order(target: str) -> tuple[int, str]:
+            distro = target.rsplit("-", 1)[0]
+            priority = mapping_order.get(distro, len(mapping_order))
+            return priority, target
+
+        matching_targets.sort(key=target_order)
+        logger.debug(f"Build targets corresponding to {test_target}: {matching_targets}")
+
+        if matching_targets:
+            return matching_targets
+
+        return [test_target]
 
     @property
     def available_chroots(self) -> set[str]:
