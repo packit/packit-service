@@ -47,6 +47,7 @@ def global_service_config():
         PagureService(instance_url="https://git.stg.centos.org", token="6789"),
         ForgejoService(instance_url="https://codeberg.org", token="token"),
         ForgejoService(instance_url="https://forge.fedoraproject.org", token="token"),
+        ForgejoService(instance_url="https://forgejo-src.stg.fedoraproject.org", token="token"),
     }
     service_config.server_name = "localhost"
     service_config.github_requests_log_path = "/path"
@@ -680,6 +681,12 @@ def forgejo_pr_comment_added():
 @pytest.fixture()
 def forgejo_distgit_pr_comment_added():
     with open(DATA_DIR / "fedmsg" / "forgejo_dg_pr_comment.json") as outfile:
+        return json.load(outfile)
+
+
+@pytest.fixture()
+def forgejo_distgit_issue_comment_added():
+    with open(DATA_DIR / "fedmsg" / "forgejo_dg_issue_comment.json") as outfile:
         return json.load(outfile)
 
 
