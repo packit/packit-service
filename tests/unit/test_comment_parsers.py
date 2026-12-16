@@ -6,6 +6,7 @@ import pytest
 from packit_service.utils import (
     get_comment_parser,
     get_comment_parser_fedora_ci,
+    get_packit_command_arguments,
     get_packit_commands_from_comment,
     get_subcommand_help,
 )
@@ -358,6 +359,36 @@ def test_subcommand_help_without_sub_arguments():
 
 def test_subcommand_help_unknown_command():
     assert get_subcommand_help(get_comment_parser(prog="/packit"), "no-such-command") is None
+
+
+@pytest.mark.parametrize(
+    "comment,prefix,expected",
+    [
+        (
+            "Note before command\n/packit test --env FOO='bar baz' --id id1\nTrailing note",
+            "/packit",
+            "test --env FOO='bar baz' --id id1",
+        ),
+        (
+            "\r\n  /packit\r\n  /packit test --env FOO=bar  \r\n",
+            "/packit",
+            "test --env FOO=bar",
+        ),
+        (
+            "Inline mention /packit test --env FOO=bar is ignored",
+            "/packit",
+            None,
+        ),
+        (
+            "/packit-stg test --env FOO=bar",
+            "/packit",
+            None,
+        ),
+    ],
+)
+def test_get_packit_command_arguments(comment, prefix, expected):
+    """Verify raw command extraction preserves quoting and matches line-wise."""
+    assert get_packit_command_arguments(comment, prefix) == expected
 
 
 def test_subcommand_help_fedora_ci():
