@@ -1182,6 +1182,9 @@ class AbstractDownstreamKojiBuildHandler(
     This handler can submit a build in Koji from a dist-git.
     """
 
+    # TODO: No code working with the value of `topic` was found
+    # so hopefully this can be updated after the migration of
+    # dist-git
     topic = "org.fedoraproject.prod.pagure.git.receive"
     task_name = TaskName.downstream_koji_build
 
@@ -1420,7 +1423,9 @@ class AbstractDownstreamKojiBuildHandler(
 
 @configured_as(job_type=JobType.koji_build)
 @run_for_comment(command="koji-build")
+@reacts_to(event=forgejo.push.Commit)
 @reacts_to(event=pagure.push.Commit)
+@reacts_to(event=forgejo.pr.Comment)
 @reacts_to(event=pagure.pr.Comment)
 class DownstreamKojiBuildHandler(
     AbstractDownstreamKojiBuildHandler,
@@ -1450,7 +1455,8 @@ class DownstreamKojiBuildHandler(
     def get_branches(self) -> list[str]:
         branch = (
             self.project.get_pr(self.data.pr_id).target_branch
-            if self.data.event_type in (pagure.pr.Comment.event_type(),)
+            if self.data.event_type
+            in (forgejo.pr.Comment.event_type(), pagure.pr.Comment.event_type())
             else self.dg_branch
         )
         if branch == "main":
@@ -1460,12 +1466,18 @@ class DownstreamKojiBuildHandler(
 
     def get_trigger_type_description(self) -> str:
         trigger_type_description = ""
-        if self.data.event_type == pagure.pr.Comment.event_type():
+        if self.data.event_type in (
+            forgejo.pr.Comment.event_type(),
+            pagure.pr.Comment.event_type(),
+        ):
             trigger_type_description += (
                 f"Fedora Koji build was re-triggered "
                 f"by comment in dist-git PR id {self.data.pr_id}."
             )
-        elif self.data.event_type == pagure.push.Commit.event_type():
+        elif self.data.event_type in (
+            forgejo.push.Commit.event_type(),
+            pagure.push.Commit.event_type(),
+        ):
             trigger_type_description += (
                 f"Fedora Koji build was triggered by push with sha {self.data.commit_sha}."
             )
@@ -1537,6 +1549,7 @@ class RetriggerDownstreamKojiBuildHandler(
 
 @configured_as(job_type=JobType.koji_build)
 @run_for_comment(command="koji-tag")
+@reacts_to(event=forgejo.pr.Comment)
 @reacts_to(event=pagure.pr.Comment)
 class TagIntoSidetagHandler(
     RetriableJobHandler,

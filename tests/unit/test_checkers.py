@@ -35,6 +35,7 @@ from packit_service.events import (
 )
 from packit_service.events.event_data import EventData
 from packit_service.models import CoprBuildTargetModel
+from packit_service.package_config_getter import PackageConfigGetter
 from packit_service.worker.checker.bodhi import IsKojiBuildOwnerMatchingConfiguration
 from packit_service.worker.checker.copr import (
     IsJobConfigTriggerMatching as IsJobConfigTriggerMatchingCopr,
@@ -46,6 +47,7 @@ from packit_service.worker.checker.distgit import (
     IsProjectEnabledForELN,
     IsUpstreamTagMatchingConfig,
     LabelsOnDistgitPR,
+    PermissionOnDistgit,
 )
 from packit_service.worker.checker.helper import DistgitAccountsChecker
 from packit_service.worker.checker.koji import (
@@ -70,7 +72,7 @@ from packit_service.worker.checker.vm_image import (
     IsCoprBuildForChrootOk,
 )
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
-from packit_service.worker.mixin import ConfigFromEventMixin
+from packit_service.worker.mixin import ConfigFromEventMixin, PackitAPIWithDownstreamMixin
 from packit_service.worker.parser import Parser
 
 
@@ -1050,6 +1052,128 @@ def test_labels_on_distgit_pr(
         package_config,
         job_config,
         distgit_push_event.get_dict(),
+    )
+    assert checker.pre_check() == should_pass
+
+
+@pytest.mark.parametrize(
+    "allowed_committers,pusher,should_pass",
+    (
+        (["packit"], "packit", True),
+        (["packit"], "another-account", False),
+        (["packit", "another-account"], "another-account", True),
+        (["packit", "another-account"], "packit", True),
+    ),
+)
+def test_permission_on_distgit_push_event(
+    forgejo_distgit_commit,
+    allowed_committers,
+    pusher,
+    should_pass,
+):
+    # TODO: When Packit cannot resolve the pull request associated
+    # with the push event, it cannot check `allowed_pr_authors`,
+    # so it instead checks `allowed_committers` for permissions.
+    # The push event currently doesn't define PR ID in the push
+    # event. Once it does, modify this test to test both the
+    # `allowed_pr_authors` permission resolution path and the
+    # `allowed_committers` path (by setting PR ID to null in the event).
+    # This test currently only covers the `allowed_committers` path.
+
+    forgejo_distgit_commit["body"]["ref"] = "refs/heads/f36"
+    forgejo_distgit_commit["body"]["pusher"]["login"] = pusher
+
+    jobs = [
+        JobConfig(
+            type=JobType.koji_build,
+            trigger=JobConfigTriggerType.commit,
+            packages={
+                "package": CommonPackageConfig(
+                    dist_git_branches=["f36"],
+                    allowed_committers=allowed_committers,
+                ),
+            },
+        ),
+    ]
+
+    package_config = PackageConfig(
+        jobs=jobs,
+        packages={"package": CommonPackageConfig()},
+    )
+    job_config = jobs[0]
+
+    event = Parser.parse_forgejo_push_event(forgejo_distgit_commit)
+
+    checker = PermissionOnDistgit(
+        package_config,
+        job_config,
+        event.get_dict(),
+    )
+    assert checker.pre_check() == should_pass
+
+
+@pytest.mark.parametrize(
+    "commenter,is_packager,should_pass",
+    (
+        ("packit", True, True),
+        ("another-account", False, False),
+    ),
+)
+def test_permission_on_distgit_pr_comment_event(
+    forgejo_distgit_pr_comment_added,
+    commenter,
+    is_packager,
+    should_pass,
+):
+    forgejo_distgit_pr_comment_added["body"]["comment"]["body"] = "/packit koji-build"
+    forgejo_distgit_pr_comment_added["body"]["comment"]["user"]["login"] = commenter
+
+    jobs = [
+        JobConfig(
+            type=JobType.koji_build,
+            trigger=JobConfigTriggerType.commit,
+            packages={
+                "package": CommonPackageConfig(
+                    dist_git_branches=["f36"],
+                ),
+            },
+        ),
+    ]
+
+    package_config = PackageConfig(
+        jobs=jobs,
+        packages={"package": CommonPackageConfig()},
+    )
+    job_config = jobs[0]
+
+    package_name = "packit"
+    package_namespace = "rpms"
+
+    project_mock = flexmock(
+        repo=package_name,
+        namespace=package_namespace,
+        full_repo_name=f"{package_namespace}/{package_name}",
+        is_private=lambda: False,
+        default_branch="main",
+    )
+
+    flexmock(PackageConfigGetter).should_receive(
+        "get_package_config_from_repo",
+    ).and_return(package_config)
+
+    flexmock(PackitAPIWithDownstreamMixin).should_receive("is_packager").with_args(
+        commenter,
+    ).once().and_return(is_packager)
+
+    flexmock(ConfigFromEventMixin).should_receive("project").and_return(project_mock)
+    flexmock(ServiceConfig).should_receive("get_project").and_return(project_mock)
+
+    event = Parser.parse_forgejo_comment_event(forgejo_distgit_pr_comment_added)
+
+    checker = PermissionOnDistgit(
+        package_config,
+        job_config,
+        event.get_dict(),
     )
     assert checker.pre_check() == should_pass
 

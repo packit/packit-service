@@ -7,6 +7,7 @@ from packit.config.aliases import get_branches
 
 from packit_service.constants import MSG_GET_IN_TOUCH, KojiBuildState
 from packit_service.events import (
+    forgejo,
     github,
     gitlab,
     koji,
@@ -41,7 +42,9 @@ class IsKojiBuildCompleteAndBranchConfigured(Checker, GetKojiBuildData):
         (Rawhide updates are already created automatically.)
         """
 
+        # TODO: remove Pagure-related code after the dist-git migration
         if self.data.event_type in (
+            forgejo.pr.Comment.event_type(),
             pagure.pr.Comment.event_type(),
             koji.result.Build.event_type(),
             koji.tag.Build.event_type(),
@@ -146,7 +149,12 @@ class HasIssueCommenterRetriggeringPermissions(ActorChecker, ConfigFromEventMixi
                 return False
 
             return True
-        if self.data.event_type in (pagure.pr.Comment.event_type(),):
+
+        # TODO: remove Pagure-related code after the dist-git migration
+        if self.data.event_type in (
+            forgejo.pr.Comment.event_type(),
+            pagure.pr.Comment.event_type(),
+        ):
             logger.debug(
                 f"Re-triggering Bodhi update via dist-git comment in "
                 f"repo {self.project_url} and #PR {self.data.pr_id} "
@@ -176,12 +184,17 @@ class HasIssueCommenterRetriggeringPermissions(ActorChecker, ConfigFromEventMixi
 
 
 class IsAuthorAPackager(ActorChecker, PackitAPIWithDownstreamMixin):
-    """Verifies that the author is a packager if the event is `pagure.pr.Comment`."""
+    """
+    Verifies that the author is a packager if the event is either
+    `pagure.pr.Comment` or `forgejo.pr.Comment`.
+    """
 
     def _pre_check(self) -> bool:
-        if self.data.event_type not in (pagure.pr.Comment.event_type(),) or self.is_packager(
-            user=self.actor
-        ):
+        # TODO: remove Pagure-related code after the dist-git migration
+        if self.data.event_type not in (
+            forgejo.pr.Comment.event_type(),
+            pagure.pr.Comment.event_type(),
+        ) or self.is_packager(user=self.actor):
             return True
 
         title = "Re-triggering Bodhi update through dist-git comment in PR failed"

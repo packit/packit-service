@@ -23,6 +23,7 @@ from packit.exceptions import PackitException
 from packit.local_project import LocalProjectBuilder
 from packit.utils.koji_helper import KojiHelper
 from packit.utils.repo import RepositoryCache
+from yaml import safe_dump
 
 from packit_service.config import ProjectToSync, ServiceConfig
 from packit_service.constants import DEFAULT_RETRY_LIMIT, SANDCASTLE_WORK_DIR
@@ -1135,3 +1136,130 @@ def test_precheck_koji_build_push_pr(
     job_config = jobs[0]
     event = distgit_push_event.get_dict()
     assert DownstreamKojiBuildHandler.pre_check(package_config, job_config, event) == should_pass
+
+
+def test_downstream_koji_build_failure_issue_comment_forgejo(
+    forgejo_distgit_commit,
+    distgit_forgejo_project,
+    downstream_push_workflows_db_mocks,
+    koji_target_mocks,
+    issue_repository,
+):
+    """
+    Tests error reporting to the configured issue repository upon an unexpected
+    error while Packit attempts to trigger a Koji build. The workflow in this
+    test is triggered by a push event in Forgejo dist-git.
+
+    It is based on an old equivalent test for Pagure, adjusted for Forgejo:
+    test_downstream_koji_build_failure_issue_comment()
+
+    The steps of the workflow in this test are as follows:
+
+    1.  SteveJobs receives a JSON corresponding to the push event
+        and parses it to create a forgejo.push.Commit instance.
+
+    2.  SteveJobs.process_jobs() parses the event and a ProjectEventModel
+        instance is resolved for the push event.
+
+        The appropriate handler is selected based on the user's
+        package configuration file: DownstreamKojiBuildHandler.
+
+    3.  DownstreamKojiBuildHandler creates a KojiBuildGroupModel containing
+        one KojiBuildTargetModel for the configured Koji target / branch.
+
+        It proceeds to call PackitAPI.build() to initiate a Koji build for the
+        KojiBuildTarget. PackitAPI.build() raises an error and Packit reports
+        this error in the issue repository (configured in the user's package
+        configuration file).
+    """
+    # Koji builds default to the main/rawhide dist-git branch, so adjust the
+    # fixture event to trigger the workflow.
+    forgejo_distgit_commit["body"]["ref"] = "refs/heads/main"
+
+    # relevant info parsed from the Forgejo dist-git push event
+    repo_payload = forgejo_distgit_commit["body"]["repository"]
+
+    commit_sha = forgejo_distgit_commit["body"]["after"]
+
+    repo_name = repo_payload["name"]
+    repo_namespace = repo_payload["owner"]["login"]
+    repo_url = repo_payload["html_url"]
+
+    # configure a commit-triggered Koji build
+    # and add the commenter to the list of users allowed to trigger it
+    packit_config = {
+        "specfile_path": "packit.spec",
+        "jobs": [
+            {
+                "trigger": "commit",
+                "job": "koji_build",
+                "allowed_committers": ["betulependule"],
+            }
+        ],
+        "downstream_package_name": "packit",
+        "issue_repository": "https://forge.fedoraproject.org/packit/packit",
+    }
+    packit_yaml = safe_dump(packit_config)
+
+    nvr = "package-1.2.3-1.fc40"
+    flexmock(DistGit).should_receive("get_nvr").and_return(nvr)
+
+    # setup database mocks using fixture
+    downstream_push_workflows_db_mocks(repo_name, repo_url, repo_namespace, commit_sha)
+
+    # setup Forgejo dist-git project mocks using fixture
+    distgit_forgejo_project(
+        repo_name,
+        repo_namespace,
+        "main",
+        packit_yaml,
+    )
+
+    # setup Koji target mocks using fixture
+    koji_target_mocks("main", nvr)
+
+    # setup issue repository mocks using fixture
+    comment_title = "[packit] Fedora Koji build failed to be triggered"
+    issue_repository(comment_title, "https://forge.fedoraproject.org/packit/packit")
+
+    # mock the IsRunConditionSatisfied pre-check
+    flexmock(IsRunConditionSatisfied).should_receive("pre_check").and_return(True)
+
+    # mock the LocalProject factory
+    flexmock(LocalProjectBuilder, _refresh_the_state=lambda *args: None)
+
+    # mock the creation of a Celery task
+    flexmock(group).should_receive("apply_async").once()
+
+    # mock PackitAPI.build() and have it raise PackitException so that reporting
+    # to the issue repository can be tested
+    flexmock(PackitAPI).should_receive("build").with_args(
+        dist_git_branch="main",
+        scratch=False,
+        nowait=True,
+        from_upstream=False,
+        koji_target=None,
+        wait_repo=False,
+    ).and_raise(PackitException, "Some error")
+
+    # mock reporting to Pushgateway for monitoring purposes
+    flexmock(Pushgateway).should_receive("push").times(2).and_return()
+
+    processing_results = SteveJobs().process_message(forgejo_distgit_commit)
+    event_dict, _, job_config, package_config = get_parameters_from_results(
+        processing_results,
+    )
+    assert json.dumps(event_dict)
+
+    # run DownstreamKojiBuildHandler, which would otherwise be called by a Celery worker
+    DownstreamKojiBuildHandler(
+        package_config=load_package_config(package_config),
+        job_config=load_job_config(job_config),
+        event=event_dict,
+        # Needs to be the last try to inform user
+        celery_task=flexmock(
+            request=flexmock(retries=DEFAULT_RETRY_LIMIT),
+            max_retries=DEFAULT_RETRY_LIMIT,
+            autoretry_for=TaskWithRetry.autoretry_for,
+        ),
+    ).run_job()
