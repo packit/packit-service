@@ -1407,6 +1407,14 @@ class SteveJobs:
                 f"or use the `{comment_command_prefix} help` command."
             )
 
+        # acknowledge the comment the same way as valid commands;
+        # adding reactions is not supported in Pagure
+        if isinstance(self.event, abstract.comment.CommentEvent) and not isinstance(
+            self.event,
+            (pagure.pr.Comment, abstract.comment.Commit),
+        ):
+            self.event.comment_object.add_reaction(COMMENT_REACTION)
+
         if isinstance(self.event, abstract.comment.PullRequest):
             self.event.pull_request_object.comment(message)
         elif isinstance(self.event, abstract.comment.Issue):
