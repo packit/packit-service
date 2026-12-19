@@ -137,7 +137,7 @@ class AllowlistChecker(Allowlist):
                     "See https://packit.dev/docs/guide/#2-approval"
                 )
                 if not namespace_approved
-                else f"Account {actor_name} has no write access nor is author of PR!"
+                else f"Account {actor_name} is not allowed to merge nor is author of PR!"
             )
             short_msg = (
                 f"{project_url} not allowed!" if not namespace_approved else "User cannot trigger!"
@@ -262,7 +262,7 @@ class AllowlistChecker(Allowlist):
                     "See https://packit.dev/docs/guide/#2-approval"
                 )
                 if not namespace_approved
-                else f"Account {actor_name} has no write access!"
+                else f"Account {actor_name} is not allowed to merge!"
             )
 
         logger.debug(msg)

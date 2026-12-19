@@ -129,7 +129,7 @@ NAMESPACE_NOT_ALLOWED_MARKDOWN_ISSUE_INSTRUCTIONS = (
 NOTIFICATION_REPO = "https://github.com/packit/notifications"
 
 PERMISSIONS_ERROR_WRITE_OR_ADMIN = (
-    "Only users with write or admin permissions to the repository can trigger Packit-as-a-Service"
+    "Only users with merge or admin permissions to the repository can trigger Packit-as-a-Service"
 )
 
 TASK_ACCEPTED = "The task was accepted."

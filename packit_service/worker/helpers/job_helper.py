@@ -135,7 +135,7 @@ class BaseJobHelper:
     def is_reporting_allowed(self) -> bool:
         username = self.project.service.user.get_username()
         if self._is_reporting_allowed is None:
-            self._is_reporting_allowed = self.base_project.can_merge_pr(username)
+            self._is_reporting_allowed = self.base_project.has_write_access(user=username)
         return self._is_reporting_allowed
 
     @property
