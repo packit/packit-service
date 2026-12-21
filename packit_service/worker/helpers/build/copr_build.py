@@ -41,6 +41,7 @@ from packit_service.constants import (
     MISSING_PERMISSIONS_TO_BUILD_IN_COPR,
     MSG_RETRIGGER,
     NOT_ALLOWED_TO_BUILD_IN_COPR,
+    UNTRUSTED_PR_CUSTOM_COPR_PROJECT_IGNORED,
 )
 from packit_service.events.event_data import EventData
 from packit_service.models import (
@@ -59,8 +60,9 @@ from packit_service.service.urls import (
 from packit_service.utils import elapsed_seconds, get_default_tf_mapping
 from packit_service.worker.celery_task import CeleryTask
 from packit_service.worker.helpers.build.build_helper import BaseBuildJobHelper
+from packit_service.worker.helpers.build.copr_project_config import CoprProjectConfigResolver
 from packit_service.worker.monitoring import Pushgateway
-from packit_service.worker.reporting import BaseCommitStatus
+from packit_service.worker.reporting import BaseCommitStatus, DuplicateCheckMode
 from packit_service.worker.result import TaskResults
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,8 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         )
         self.celery_task = celery_task
         self._copr_build_group_id = copr_build_group_id
+
+        self._copr_project_config: Optional[CoprProjectConfigResolver] = None
 
     @property
     def msg_retrigger(self) -> str:
@@ -158,19 +162,30 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         return re.sub(r"[^\w.-]", "-", copr_project_name)
 
     @property
+    def copr_project_config(self) -> CoprProjectConfigResolver:
+        """
+        Resolved Copr project (owner/name), see CoprProjectConfigResolver
+        for why untrusted PRs are always built in the default (per-PR) project.
+        """
+        if self._copr_project_config is None:
+            self._copr_project_config = CoprProjectConfigResolver(
+                project=self.project,
+                pr_id=self.pr_id,
+                get_pull_request=lambda: self.pull_request_object,
+                job_build=self.job_build,
+                jobs_tests=self.job_tests_all,
+                get_default_owner=lambda: self.api.copr_helper.copr_client.config.get("username"),
+                get_default_project=lambda: self.default_project_name,
+                admins=self.service_config.admins,
+            )
+        return self._copr_project_config
+
+    @property
     def job_project(self) -> Optional[str]:
         """
         The project definition from the config file.
         """
-        if self.job_build and self.job_build.project:
-            return self.job_build.project
-
-        for test_job in self.job_tests_all:
-            # return the project from first test job where present
-            if test_job and test_job.project:
-                return test_job.project
-
-        return self.default_project_name
+        return self.copr_project_config.project_name
 
     def job_project_for_commit_job_config(self, job_config) -> Optional[str]:
         """
@@ -204,14 +219,7 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         """
         Owner used for the copr build -- search the config or use the copr's config.
         """
-        if self.job_build and self.job_build.owner:
-            return self.job_build.owner
-
-        for test_job in self.job_tests_all:
-            # return the owner from first test job where present
-            if test_job and test_job.owner:
-                return test_job.owner
-        return self.api.copr_helper.copr_client.config.get("username")
+        return self.copr_project_config.owner
 
     def job_owner_for_job_config(self, job_config: JobConfig) -> Optional[str]:
         """
@@ -264,6 +272,26 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
         mock bootstrap feature setup.
         """
         return self.job_build.bootstrap if self.job_build else None
+
+    def report_untrusted_pr_custom_copr_project_ignored(self) -> None:
+        """
+        Let the PR author know that the custom Copr project from the PR is not used.
+        """
+        ignored = self.copr_project_config.ignored_config
+        if not ignored:
+            return
+
+        table = "".join(
+            f"| `{field}` | `{head_value}` | `{used_value}` |\n"
+            for field, (head_value, used_value) in ignored.items()
+        )
+        self.status_reporter.comment(
+            body=UNTRUSTED_PR_CUSTOM_COPR_PROJECT_IGNORED.format(
+                author=self.pull_request_object.author,
+                table=table,
+            ),
+            duplicate_check=DuplicateCheckMode.check_all_comments,
+        )
 
     @property
     def build_targets_all(self) -> set[str]:
