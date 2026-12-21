@@ -30,7 +30,7 @@ from packit.exceptions import (
 from packit.utils import commands
 from packit.utils.koji_helper import KojiHelper
 from packit.utils.release_monitoring import get_monitoring_metadata
-from packit.utils.versions import compare_versions
+from packit.utils.versions import compare_versions, validate_version
 
 from packit_service import sentry_integration
 from packit_service.config import ServiceConfig
@@ -277,6 +277,8 @@ class AbstractSyncReleaseHandler(
         version: Optional[str] = None,
     ) -> Optional[tuple[PullRequest, dict[str, PullRequest]]]:
         try:
+            if version is not None:
+                validate_version(version)
             branch_suffix = f"update-{self.sync_release_job_type.value}"
             is_pull_from_upstream_job = (
                 self.sync_release_job_type == SyncReleaseJobType.pull_from_upstream
@@ -557,6 +559,8 @@ class AbstractSyncReleaseHandler(
             if version:
                 versions = [version]
         if versions:
+            for version in versions:
+                validate_version(version)
             if len(versions) > 1:
                 metadata = get_monitoring_metadata(self.packit_api.dg.local_project.git_project)
                 if not metadata or not metadata.all_versions:
