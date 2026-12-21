@@ -21,7 +21,7 @@ from packit.utils.repo import RepositoryCache
 
 from packit_service.config import ServiceConfig
 from packit_service.models import ProjectEventModelType
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
 
 # packit.config.aliases.get_aliases() return value example

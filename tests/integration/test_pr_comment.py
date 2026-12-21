@@ -85,7 +85,7 @@ from packit_service.worker.handlers.distgit import (
     TagIntoSidetagHandler,
     aliases,
 )
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
 from packit_service.worker.helpers.testing_farm import (
     DownstreamTestingFarmJobHelper,
