@@ -120,6 +120,7 @@ def test_validate_token(mock_config, headers, is_good):
     with Flask(__name__).test_request_context():
         payload = {
             "project": {
+                "web_url": "https://gitlab.com/multi/part/namespace/repo",
                 "http_url": "https://gitlab.com/multi/part/namespace/repo.git",
             },
         }
@@ -130,6 +131,34 @@ def test_validate_token(mock_config, headers, is_good):
                 webhooks.GitlabWebhook.validate_token(temp)
         else:
             webhooks.GitlabWebhook.validate_token(temp)
+
+
+def test_validate_token_rejects_inconsistent_project_urls(mock_config):
+    flexmock(ServiceConfig).should_receive("get_service_config").and_return(
+        flexmock(ServiceConfig),
+    )
+
+    from packit_service.service.api import webhooks
+
+    webhooks.config = mock_config
+    token = (
+        "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9."
+        "eyJuYW1lc3BhY2UiOiJtdWx0aS9wYXJ0L25hbWVzcGFjZSIsInJlcG9fbmFtZSI6InJlcG8ifQ."
+        "r5-khuzdQJ3b15KZt3E1AqFXjtKfFn_Q1BBwkq04Mf8"
+    )
+
+    with Flask(__name__).test_request_context():
+        payload = {
+            "project": {
+                "web_url": "https://gitlab.com/approved/victim",
+                "git_http_url": "https://gitlab.com/multi/part/namespace/repo.git",
+            },
+        }
+        request._cached_data = request.data = dumps(payload).encode()
+        request.headers = {"X-Gitlab-Token": token}
+
+        with pytest.raises(ValidationFailed, match="different repositories"):
+            webhooks.GitlabWebhook.validate_token(webhooks.GitlabWebhook())
 
 
 @pytest.mark.parametrize(
