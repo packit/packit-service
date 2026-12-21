@@ -20,7 +20,7 @@ from packit.command_handler import (
 )
 from packit.config import JobConfig, PackageConfig
 from packit.exceptions import PackitCommandFailedError
-from packit.utils.versions import compare_versions
+from packit.utils.versions import compare_versions, validate_version
 from specfile import Specfile
 
 from packit_service.events import (
@@ -142,6 +142,8 @@ class IsRunConditionSatisfied(Checker, ConfigFromEventMixin, PackitAPIWithUpstre
                 project = event.project
                 # FIXME: for now get the highest version (and tag), in the future the list
                 # of all versions should be presented to users as an environment variable
+                for event_version in event.versions or []:
+                    validate_version(event_version)
                 version = (
                     max(event.versions, key=cmp_to_key(compare_versions))
                     if event.versions
@@ -163,10 +165,12 @@ class IsRunConditionSatisfied(Checker, ConfigFromEventMixin, PackitAPIWithUpstre
                 git_ref = "HEAD"
             elif self.data.event_type in (koji.tag.Build.event_type(),):
                 git_ref = "HEAD"
-                version = self.data.event_dict.get("version")
+                if version := self.data.event_dict.get("version"):
+                    validate_version(version)
             elif self.data.event_type in (koji.result.Build.event_type(),):
                 git_ref = self.data.event_dict.get("commit_sha")
-                version = self.data.event_dict.get("version")
+                if version := self.data.event_dict.get("version"):
+                    validate_version(version)
 
             if self.job_config.clone_repos_before_run_condition:
                 # TODO: remove Pagure-related code after the dist-git migration
@@ -207,6 +211,11 @@ class IsRunConditionSatisfied(Checker, ConfigFromEventMixin, PackitAPIWithUpstre
                                 version = specfile.expanded_version
                         except Exception as ex:
                             logger.debug(f"Failed to parse {specfile_path}@{git_ref}: {ex}")
+            if version is not None:
+                validate_version(version)
+        except ValueError as ex:
+            logger.error(f"Invalid external version for run-condition: {ex}")
+            return False
         except Exception as ex:
             logger.exception(f"Error when determining package version for run-condition: {ex}")
         try:
