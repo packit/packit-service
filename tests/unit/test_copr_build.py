@@ -61,6 +61,9 @@ from packit_service.worker.helpers.build.copr_build import (
     BaseBuildJobHelper,
     CoprBuildJobHelper,
 )
+from packit_service.worker.helpers.build.copr_project_config import (
+    CoprProjectConfigResolver,
+)
 from packit_service.worker.monitoring import Pushgateway
 from packit_service.worker.parser import Parser
 from packit_service.worker.reporting import (
@@ -108,6 +111,7 @@ def build_helper(
     build_targets_override=None,
     task: Optional[CeleryTask] = None,
     copr_build_group_id: Optional[int] = None,
+    pr_config_trusted: bool = True,
 ) -> CoprBuildJobHelper:
     if jobs and (_targets or owner):
         raise Exception("Only one job description can be used.")
@@ -163,6 +167,11 @@ def build_helper(
         copr_build_group_id=copr_build_group_id,
     )
     helper._api = PackitAPI(ServiceConfig(), pkg_conf)
+    # PRs from authors with write access (untrusted PRs are covered
+    # in test_copr_project_config.py)
+    flexmock(CoprProjectConfigResolver).should_receive("is_pr_config_trusted").and_return(
+        pr_config_trusted,
+    )
     return helper
 
 
