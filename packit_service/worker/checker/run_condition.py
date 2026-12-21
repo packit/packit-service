@@ -111,6 +111,11 @@ class IsRunConditionSatisfied(Checker, ConfigFromEventMixin, PackitAPIWithUpstre
         return env
 
     def pre_check(self) -> bool:
+        # Do not inspect repository content when no run-condition is configured.
+        # In particular, reading the version may evaluate an untrusted specfile.
+        if ActionName.run_condition not in (self.job_config.actions or {}):
+            return True
+
         project = self.project
         git_ref = self.data.commit_sha
         version = None
@@ -212,8 +217,6 @@ class IsRunConditionSatisfied(Checker, ConfigFromEventMixin, PackitAPIWithUpstre
                 if self.job_config.clone_repos_before_run_condition
                 else self.actions_handler
             )
-            if not actions_handler.has_action(ActionName.run_condition):
-                return True
             try:
                 actions_handler.run_action(
                     actions=ActionName.run_condition, env=self.common_env(version, extra_env)
