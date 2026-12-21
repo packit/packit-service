@@ -304,8 +304,28 @@ class GitlabWebhook(Resource):
             raise ValidationFailed(msg_failed_error) from exc
 
         project_data = json.loads(request.data)["project"]
-        git_http_url = project_data.get("git_http_url") or project_data["http_url"]
-        parsed_url = parse_git_repo(potential_url=git_http_url)
+        web_url = project_data.get("web_url")
+        if not web_url:
+            msg = "GitLab webhook project.web_url is missing."
+            logger.warning(msg)
+            raise ValidationFailed(msg)
+
+        parsed_url = parse_git_repo(potential_url=web_url)
+
+        # The worker uses web_url as the event's project identity. Reject
+        # payloads whose other project URLs identify a different repository.
+        for project_url_key in ("git_http_url", "http_url"):
+            project_url = project_data.get(project_url_key)
+            if not project_url:
+                continue
+            parsed_project_url = parse_git_repo(potential_url=project_url)
+            if (
+                parsed_project_url.namespace != parsed_url.namespace
+                or parsed_project_url.repo != parsed_url.repo
+            ):
+                msg = "GitLab webhook project URLs identify different repositories."
+                logger.warning(msg)
+                raise ValidationFailed(msg)
 
         # "repo_name" might be missing in token_decoded if the token is for group/namespace
         if token_decoded["namespace"] != parsed_url.namespace or (
