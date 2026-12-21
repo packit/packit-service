@@ -10,7 +10,7 @@ from typing import Optional
 import pytest
 
 from packit_service.worker.helpers.build.build_helper import BaseBuildJobHelper
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.testing_farm import TestingFarmJobHelper
 
 logger = logging.getLogger(__name__)

@@ -23,8 +23,8 @@ from packit_service.config import ServiceConfig
 from packit_service.events import github
 from packit_service.models import ProjectEventModelType
 from packit_service.worker.checker.copr import IsGitForgeProjectAndEventOk
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
-from packit_service.worker.helpers.build.copr_project_config import (
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.project_config import (
     CoprProjectConfigResolver,
 )
 from packit_service.worker.reporting import DuplicateCheckMode

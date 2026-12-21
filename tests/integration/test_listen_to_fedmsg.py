@@ -62,7 +62,7 @@ from packit_service.worker.handlers import CoprBuildEndHandler
 from packit_service.worker.handlers.bodhi import BodhiUpdateFromSidetagHandler
 from packit_service.worker.handlers.distgit import DownstreamKojiBuildHandler
 from packit_service.worker.handlers.testing_farm import aliases
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.testing_farm import (
     TestingFarmClient,
     TestingFarmJobHelper,

@@ -22,7 +22,7 @@ from packit_service.models import (
     PullRequestModel,
 )
 from packit_service.worker.allowlist_checker import AllowlistChecker
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.testing_farm import TestingFarmJobHelper
 from packit_service.worker.jobs import SteveJobs
 from packit_service.worker.monitoring import Pushgateway

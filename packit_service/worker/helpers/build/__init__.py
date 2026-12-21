@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 from packit_service.worker.helpers.build.build_helper import BaseBuildJobHelper
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
 
 __all__ = [

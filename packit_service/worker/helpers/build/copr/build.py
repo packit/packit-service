@@ -60,7 +60,7 @@ from packit_service.service.urls import (
 from packit_service.utils import elapsed_seconds, get_default_tf_mapping
 from packit_service.worker.celery_task import CeleryTask
 from packit_service.worker.helpers.build.build_helper import BaseBuildJobHelper
-from packit_service.worker.helpers.build.copr_project_config import CoprProjectConfigResolver
+from packit_service.worker.helpers.build.copr.project_config import CoprProjectConfigResolver
 from packit_service.worker.monitoring import Pushgateway
 from packit_service.worker.reporting import BaseCommitStatus, DuplicateCheckMode
 from packit_service.worker.result import TaskResults
