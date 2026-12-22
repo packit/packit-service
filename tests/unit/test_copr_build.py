@@ -1175,6 +1175,7 @@ def test_copr_build_end_skips_reporting_for_superseded_build():
     )
     handler.should_receive("set_end_time").once()
     handler.should_receive("set_srpm_url").once()
+    handler.should_receive("handle_testing_farm").once()
 
     flexmock(CoprBuildTargetModel).should_receive("has_newer_run").with_args(build).and_return(
         True,
@@ -1183,3 +1184,71 @@ def test_copr_build_end_skips_reporting_for_superseded_build():
     result = CoprBuildEndHandler._run(handler)
     assert not result["success"]
     assert result["details"]["msg"] == "RPMs failed to be built."
+
+
+@pytest.mark.parametrize(
+    ("epel_status", "rhel_status", "current_target", "expected_targets"),
+    [
+        (
+            BuildStatus.success,
+            BuildStatus.success,
+            "epel-10-x86_64",
+            {"centos-stream-10-x86_64"},
+        ),
+        (
+            BuildStatus.failure,
+            BuildStatus.success,
+            "rhel+epel-10-x86_64",
+            {"centos-stream-10-x86_64"},
+        ),
+        (
+            BuildStatus.canceled,
+            BuildStatus.success,
+            "rhel+epel-10-x86_64",
+            {"centos-stream-10-x86_64"},
+        ),
+        (BuildStatus.pending, BuildStatus.success, "rhel+epel-10-x86_64", set()),
+    ],
+)
+def test_copr_build_end_selects_one_preferred_build(
+    epel_status,
+    rhel_status,
+    current_target,
+    expected_targets,
+):
+    from packit_service.worker.handlers.copr import CoprBuildEndHandler
+
+    epel_build = flexmock(id=1, target="epel-10-x86_64", status=epel_status)
+    rhel_build = flexmock(id=2, target="rhel+epel-10-x86_64", status=rhel_status)
+    current_build = epel_build if current_target.startswith("epel-") else rhel_build
+    job_config = flexmock(use_internal_tf=False)
+
+    class Helper:
+        @staticmethod
+        def build_targets_for_test_job(job):
+            return {"epel-10-x86_64", "rhel+epel-10-x86_64"}
+
+        @staticmethod
+        def build_target2test_targets_for_test_job(target, job):
+            return {"centos-stream-10-x86_64"}
+
+        @staticmethod
+        def test_target2build_targets_for_test_job(target, job):
+            return ["epel-10-x86_64", "rhel+epel-10-x86_64"]
+
+    handler = flexmock(
+        build=current_build,
+        copr_build_helper=Helper(),
+    )
+
+    assert (
+        set(
+            CoprBuildEndHandler._get_testing_farm_targets(
+                handler,
+                job_config,
+                {build.target: build for build in (epel_build, rhel_build)},
+                True,
+            ),
+        )
+        == expected_targets
+    )
