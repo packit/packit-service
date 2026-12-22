@@ -10,6 +10,7 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
+from ogr.services.forgejo import ForgejoProject
 from ogr.services.pagure import PagureProject
 from packit.api import PackitAPI
 from packit.config import (
@@ -36,6 +37,7 @@ from packit_service.constants import (
     NOTIFICATION_REPO,
 )
 from packit_service.events import (
+    forgejo,
     github,
     gitlab,
     pagure,
@@ -402,7 +404,7 @@ class GitCommentHelpHandler(
     def get_epilog_note(self) -> str:
         return (
             HELP_COMMENT_NOTE.format(note_content=HELP_NOTE)
-            if isinstance(self.project, PagureProject)
+            if isinstance(self.project, (ForgejoProject, PagureProject))
             else ""
         )
 
@@ -418,6 +420,7 @@ class GitCommentHelpHandler(
         )
 
 
+@reacts_to(event=forgejo.pr.Comment)
 @reacts_to(event=github.pr.Comment)
 @reacts_to(event=gitlab.mr.Comment)
 @reacts_to(event=pagure.pr.Comment)
@@ -428,6 +431,7 @@ class GitPullRequestCommentHelpHandler(GitCommentHelpHandler, GetPullRequestMixi
         self.pr.comment(body=body)
 
 
+@reacts_to(event=forgejo.issue.Comment)
 @reacts_to(event=github.issue.Comment)
 @reacts_to(event=gitlab.issue.Comment)
 class GitIssueCommentHelpHandler(GitCommentHelpHandler, GetIssueMixin):
