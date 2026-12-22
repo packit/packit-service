@@ -25,6 +25,7 @@ from packit_service.constants import (
     MSG_RETRIGGER,
 )
 from packit_service.events import (
+    forgejo,
     github,
     gitlab,
     koji,
@@ -422,6 +423,7 @@ class BodhiUpdateFromSidetagHandler(
 
 
 @configured_as(job_type=JobType.bodhi_update)
+@reacts_to(event=forgejo.pr.Comment)
 @reacts_to(event=pagure.pr.Comment)
 @run_for_comment(command="create-update")
 class RetriggerBodhiUpdateHandler(
@@ -456,6 +458,7 @@ class RetriggerBodhiUpdateHandler(
 
 
 @configured_as(job_type=JobType.bodhi_update)
+@reacts_to(event=forgejo.pr.Comment)
 @reacts_to(event=pagure.pr.Comment)
 @run_for_comment(command="create-update")
 class RetriggerBodhiUpdateFromSidetagHandler(
