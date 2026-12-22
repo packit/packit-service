@@ -3102,3 +3102,31 @@ def test_notify_about_failure_if_configured(failure_comment, kwargs, result_comm
         duplicate_check=DuplicateCheckMode.check_last_comment,
     )
     copr_build_helper.notify_about_failure_if_configured(**kwargs)
+
+
+@pytest.mark.parametrize("has_write_access", [True, False])
+def test_is_reporting_allowed(has_write_access):
+    """Commit statuses need write access to the source project, not merge permissions."""
+    user = flexmock()
+    user.should_receive("get_username").and_return("packit-bot")
+    source_project = flexmock()
+    source_project.should_receive("has_write_access").with_args(user="packit-bot").and_return(
+        has_write_access,
+    ).once()
+    source_project.should_receive("can_merge_pr").never()
+
+    helper = CoprBuildJobHelper(
+        service_config=flexmock(),
+        package_config=flexmock(),
+        job_config=flexmock(),
+        project=flexmock(service=flexmock(user=user)),
+        metadata=flexmock(pr_id=1),
+        db_project_event=None,
+    )
+    flexmock(helper.project).should_receive("get_pr").with_args(1).and_return(
+        flexmock(source_project=source_project),
+    )
+
+    assert helper.is_reporting_allowed is has_write_access
+    # the result is cached
+    assert helper.is_reporting_allowed is has_write_access
