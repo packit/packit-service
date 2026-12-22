@@ -400,6 +400,30 @@ class CoprBuildEndHandler(AbstractCoprBuildReportHandler):
         report_long_runtime("Copr build end", 120, run_start_time)
         return TaskResults(success=True, details={})
 
+    def _should_sync_test_job_statuses(self) -> bool:
+        group_builds = getattr(self.build.group_of_targets, "copr_build_targets", None)
+        if not group_builds:
+            return True
+
+        builds_by_target = {build.target: build for build in group_builds}
+        for job_config in self.copr_build_helper.job_tests_all:
+            if (
+                not job_config.skip_build
+                and not job_config.manual_trigger
+                and self.copr_build_helper.test_job_labels_match(job_config)
+                and self.copr_event.chroot
+                in self.copr_build_helper.build_targets_for_test_job(job_config)
+                and self._get_testing_farm_targets(
+                    job_config,
+                    builds_by_target,
+                    True,
+                    current_build_successful=True,
+                )
+            ):
+                return True
+
+        return False
+
     def report_successful_build(self):
         if (
             self.copr_build_helper.job_build
@@ -429,7 +453,10 @@ class CoprBuildEndHandler(AbstractCoprBuildReportHandler):
             url=url,
             chroot=self.copr_event.chroot,
         )
-        if self.job_config.sync_test_job_statuses_with_builds:
+        if (
+            self.job_config.sync_test_job_statuses_with_builds
+            and self._should_sync_test_job_statuses()
+        ):
             self.copr_build_helper.report_status_to_all_test_jobs_for_chroot(
                 state=BaseCommitStatus.pending,
                 description="RPMs were built successfully.",
@@ -485,6 +512,7 @@ class CoprBuildEndHandler(AbstractCoprBuildReportHandler):
         job_config,
         builds_by_target,
         has_build_group: bool,
+        current_build_successful: bool = False,
     ) -> list[str]:
         if has_build_group:
             test_targets = set()
@@ -520,13 +548,18 @@ class CoprBuildEndHandler(AbstractCoprBuildReportHandler):
                 build = builds_by_target.get(build_target)
                 if not build:
                     continue
-                if build.status in (
+                status = (
+                    BuildStatus.success
+                    if current_build_successful and build.id == self.build.id
+                    else build.status
+                )
+                if status in (
                     BuildStatus.failure,
                     BuildStatus.error,
                     BuildStatus.canceled,
                 ):
                     continue
-                if build.status != BuildStatus.success:
+                if status != BuildStatus.success:
                     selected_build = None
                     break
                 selected_build = build
