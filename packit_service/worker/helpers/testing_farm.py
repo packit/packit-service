@@ -1631,37 +1631,14 @@ class DownstreamTestingFarmJobHelper:
         checkers=[IsProjectOutsideOfTestsNamespace],
     )
     def _payload_rpminspect(self, distro: str, compose: str) -> dict:
-        git_repo = "https://github.com/fedora-ci/rpminspect-pipeline.git"
-        git_ref = "master"
-        # rpminspect defines its own container in the tmt plan file,
-        # hence `compose=None`
-        payload = self._get_tf_base_payload(distro, None, with_artifacts=False)
-        payload["test"] = {
-            "tmt": {
-                "url": git_repo,
-                "ref": git_ref,
-            },
-        }
-        return payload
+        return self._get_fedora_ci_payload(distro, "/rpminspect")
 
     @implements_fedora_ci_test(
         "rpmlint",
         checkers=[IsProjectOutsideOfTestsNamespace],
     )
     def _payload_rpmlint(self, distro: str, compose: str) -> dict:
-        git_repo = "https://github.com/packit/tmt-plans.git"
-        git_ref = "main"
-        # rpmlint defines its own container in the tmt plan file,
-        # hence `compose=None`
-        payload = self._get_tf_base_payload(distro, None, with_artifacts=False)
-        payload["test"] = {
-            "tmt": {
-                "url": git_repo,
-                "ref": git_ref,
-                "name": "/plans/rpmlint",
-            },
-        }
-        return payload
+        return self._get_fedora_ci_payload(distro, "/rpmlint")
 
     def _get_fedora_ci_payload(self, distro: str, plan: str, compose: Optional[str] = None) -> dict:
         # TODO: Gradually move the other tests to use the shared-tests repo

@@ -2731,25 +2731,26 @@ def test_koji_build_end_downstream(
         **_common_payload(with_compose=True, with_artifact=False),
     }
 
-    rpminspect_repo = "https://github.com/fedora-ci/rpminspect-pipeline.git"
+    rpminspect_repo = "https://forge.fedoraproject.org/ci/shared-tests"
     payload_rpminspect = {
         "test": {
             "tmt": {
                 "url": rpminspect_repo,
-                "ref": "master",
+                "ref": "stg",
+                "name": "/rpminspect",
             },
         },
         **_common_payload(with_compose=False, with_artifact=False),
     }
 
-    rpmlint_repo = "https://github.com/packit/tmt-plans.git"
+    rpmlint_repo = "https://forge.fedoraproject.org/ci/shared-tests"
 
     payload_rpmlint = {
         "test": {
             "tmt": {
                 "url": rpmlint_repo,
-                "ref": "main",
-                "name": "/plans/rpmlint",
+                "ref": "stg",
+                "name": "/rpmlint",
             },
         },
         **_common_payload(with_compose=False, with_artifact=False),
