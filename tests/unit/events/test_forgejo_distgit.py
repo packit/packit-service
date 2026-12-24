@@ -171,6 +171,22 @@ def test_parse_forgejo_distgit_issue_comment(forgejo_distgit_issue_comment):
     assert event_object.comment_id == 2347986
 
 
+def test_parse_forgejo_distgit_issue_comment_from_packit_itself(
+    forgejo_distgit_issue_comment,
+):
+    """Packit must not react to its own comment on an issue (packit-service#3240)."""
+    forgejo_distgit_issue_comment["body"]["comment"]["user"]["login"] = "packit"
+
+    assert Parser.parse_forgejo_comment_event(forgejo_distgit_issue_comment) is None
+
+
+def test_parse_forgejo_distgit_pr_comment_from_packit_itself(forgejo_distgit_pr_comment):
+    """Packit must not react to its own comment on a PR (packit-service#3240)."""
+    forgejo_distgit_pr_comment["body"]["comment"]["user"]["login"] = "packit-stg"
+
+    assert Parser.parse_forgejo_comment_event(forgejo_distgit_pr_comment) is None
+
+
 def test_parse_forgejo_distgit_action_run_pr(forgejo_distgit_action_run_pr):
     event_object = Parser.parse_event(forgejo_distgit_action_run_pr)
 
