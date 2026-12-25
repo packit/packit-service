@@ -57,9 +57,12 @@ from packit_service.models import (
 from packit_service.worker.celery_task import CeleryTask
 from packit_service.worker.checker.copr import IsGitForgeProjectAndEventOk
 from packit_service.worker.handlers import CoprBuildHandler
-from packit_service.worker.helpers.build.copr_build import (
+from packit_service.worker.helpers.build.copr.build import (
     BaseBuildJobHelper,
     CoprBuildJobHelper,
+)
+from packit_service.worker.helpers.build.copr.project_config import (
+    CoprProjectConfigResolver,
 )
 from packit_service.worker.monitoring import Pushgateway
 from packit_service.worker.parser import Parser
@@ -108,6 +111,7 @@ def build_helper(
     build_targets_override=None,
     task: Optional[CeleryTask] = None,
     copr_build_group_id: Optional[int] = None,
+    pr_config_trusted: bool = True,
 ) -> CoprBuildJobHelper:
     if jobs and (_targets or owner):
         raise Exception("Only one job description can be used.")
@@ -163,6 +167,11 @@ def build_helper(
         copr_build_group_id=copr_build_group_id,
     )
     helper._api = PackitAPI(ServiceConfig(), pkg_conf)
+    # PRs from authors with write access (untrusted PRs are covered
+    # in test_copr_project_config.py)
+    flexmock(CoprProjectConfigResolver).should_receive("is_pr_config_trusted").and_return(
+        pr_config_trusted,
+    )
     return helper
 
 
@@ -613,7 +622,7 @@ def test_handle_rpm_build_start(github_pr_event, sync_test_job_statuses_with_bui
 
 
 def test_get_latest_fedora_stable_chroot(github_pr_event):
-    flexmock(packit_service.worker.helpers.build.copr_build).should_receive(
+    flexmock(packit_service.worker.helpers.build.copr.build).should_receive(
         "get_aliases",
     ).and_return({"fedora-stable": [Distro("fedora-34", "f34"), Distro("fedora-35", "f35")]})
     flexmock(CoprHelper).should_receive("get_valid_build_targets").with_args(

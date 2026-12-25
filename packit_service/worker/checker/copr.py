@@ -54,6 +54,10 @@ class IsGitForgeProjectAndEventOk(
             # we can't report it to end-user at this stage
             return False
 
+        # PRs of authors without write access are always built in the default
+        # (per-PR) Copr project, let them know if they configured a custom one
+        self.copr_build_helper.report_untrusted_pr_custom_copr_project_ignored()
+
         if self.copr_build_helper.is_custom_copr_project_defined():
             logger.debug(
                 "Custom Copr owner/project set. "

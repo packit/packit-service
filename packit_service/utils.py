@@ -599,7 +599,9 @@ def get_eln_packages():
 
 def get_default_tf_mapping(internal: bool = False) -> dict[str, str]:
     mapping = DEFAULT_MAPPING_INTERNAL_TF if internal else DEFAULT_MAPPING_TF
-    # map branched minor versions of EL 10+ to corresponding composes
+    # map branched minor versions of EL 10+ to corresponding composes;
+    # dynamic entries are appended after the static entries, preserving the
+    # preference for a static target when both map to the same compose
     for alias in aliases.expand_aliases("epel-all"):
         if not isinstance(alias, Distro) or "." not in alias.branch:
             continue

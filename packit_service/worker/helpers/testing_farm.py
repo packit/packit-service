@@ -809,6 +809,13 @@ class TestingFarmJobHelper(CoprBuildJobHelper):
                 details={"msg": msg},
             )
         chroot = self.test_target2build_target(test_run.target)
+        if build and test_run.target in self.build_target2test_targets_for_test_job(
+            build.target,
+            self.job_config,
+        ):
+            # Reuse the persisted chroot when it matches the test target;
+            # otherwise fall back to the normal target resolution.
+            chroot = build.target
         logger.debug(
             f"Running testing farm for target {test_run.target}, chroot={chroot}.",
         )
@@ -1234,6 +1241,10 @@ class TestingFarmJobHelper(CoprBuildJobHelper):
         (from configuration or from default mapping).
         """
         return self.test_target2build_target_for_test_job(test_target, self.job_config)
+
+    def test_target2build_targets(self, test_target: str) -> list[str]:
+        """Return build target candidates for a given test target."""
+        return self.test_target2build_targets_for_test_job(test_target, self.job_config)
 
     @property
     def build_targets_for_tests(self) -> set[str]:

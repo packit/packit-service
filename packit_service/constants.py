@@ -288,6 +288,19 @@ CUSTOM_COPR_PROJECT_NOT_ALLOWED_CONTENT = (
     "in the [Copr project settings]({copr_settings_url}#packit_forge_projects_allowed). "
 )
 
+UNTRUSTED_PR_CUSTOM_COPR_PROJECT_IGNORED = (
+    "The author of this pull request (`{author}`) does not have write access "
+    "to this repository, so the custom Copr project from the Packit configuration "
+    "is not used and the builds are done "
+    "in the default Packit Copr project of this pull request instead:\n\n"
+    "| field | configured value | used value |\n"
+    "| ----- | ---------------- | ---------- |\n"
+    "{table}"
+    "\nCode from pull requests of authors without write access is never built "
+    "in a custom Copr project, since the builds would be published there "
+    "for all the users of the project.\n"
+)
+
 FASJSON_URL = "https://fasjson.fedoraproject.org"
 
 PACKIT_VERIFY_FAS_COMMAND = "verify-fas"
