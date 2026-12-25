@@ -44,6 +44,7 @@ from packit_service.utils import (
     get_check_name_prefix,
     get_comment_parser_fedora_ci,
     get_package_nvrs,
+    get_packit_command_arguments,
     get_packit_commands_from_comment,
 )
 from packit_service.worker.celery_task import CeleryTask
@@ -87,11 +88,9 @@ class CommentArguments:
         logger.debug(f"Parsing comment -> {comment}")
         logger.debug(f"Used command prefix -> {command_prefix}")
 
-        # Match the command prefix and extract the rest of the comment
-        match = re.match(r"^" + re.escape(command_prefix) + r"\s+(.*)", comment)
-        if match:
-            arguments_str = match.group(1)
-        else:
+        # Match the command prefix line-wise so it stays aligned with command detection
+        arguments_str = get_packit_command_arguments(comment, command_prefix)
+        if not arguments_str:
             # If the command prefix is not found, nothing to parse
             logger.debug("Command prefix not found in the comment.")
             return

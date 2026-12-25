@@ -215,25 +215,44 @@ def elapsed_seconds(begin: datetime, end: datetime) -> float:
     return (end - begin).total_seconds()
 
 
-def get_packit_commands_from_comment(
+def get_packit_command_arguments(
     comment: str,
     packit_comment_command_prefix: str,
-) -> list[str]:
+) -> str | None:
+    """Extract the command and raw arguments substring from the first matching comment line.
+
+    Args:
+        comment: Full comment body to inspect.
+        packit_comment_command_prefix: Comment prefix such as ``/packit``.
+
+    Returns:
+        Remainder of the first non-empty stripped line whose leading token matches
+        ``packit_comment_command_prefix`` and that contains at least one argument
+        token, or ``None`` if no matching line is found.
+    """
     comment_parts = comment.strip()
 
     if not comment_parts:
         logger.debug("Empty comment, nothing to do.")
-        return []
+        return None
 
     comment_lines = comment_parts.split("\n")
 
     for line in filter(None, map(str.strip, comment_lines)):
-        (packit_mark, *packit_command) = line.split()
-        # packit_command[0] has the cmd and other list items are the arguments
-        if packit_mark == packit_comment_command_prefix and packit_command:
-            return packit_command
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and parts[0] == packit_comment_command_prefix:
+            return parts[1]
 
-    return []
+    return None
+
+
+def get_packit_commands_from_comment(
+    comment: str,
+    packit_comment_command_prefix: str,
+) -> list[str]:
+    arguments = get_packit_command_arguments(comment, packit_comment_command_prefix)
+    # packit_command[0] has the cmd and other list items are the arguments
+    return arguments.split() if arguments else []
 
 
 class _SubcommandParser(argparse.ArgumentParser):
