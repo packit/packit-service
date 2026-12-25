@@ -1212,6 +1212,67 @@ def test_build_targets_overrides(
 
 
 @pytest.mark.parametrize(
+    "job_identifier,build_targets_override,expected_targets",
+    [
+        pytest.param(
+            "latest",
+            {("fedora-41-x86_64", "latest")},
+            {"fedora-41-x86_64"},
+            id="matching_identifier",
+        ),
+        pytest.param(
+            None,
+            {("fedora-41-x86_64", "latest")},
+            set(),
+            id="different_identifier",
+        ),
+        pytest.param(
+            "other",
+            {("fedora-41-x86_64", "latest")},
+            set(),
+            id="mismatched_non_none_identifier",
+        ),
+    ],
+)
+def test_build_targets_override_identifier_filtering(
+    job_identifier,
+    build_targets_override,
+    expected_targets,
+):
+    job = JobConfig(
+        type=JobType.copr_build,
+        trigger=JobConfigTriggerType.pull_request,
+        packages={
+            "package": CommonPackageConfig(
+                _targets=["fedora-41-x86_64"],
+                identifier=job_identifier,
+            ),
+        },
+    )
+    copr_build_helper = CoprBuildJobHelper(
+        service_config=ServiceConfig.get_service_config(),
+        package_config=PackageConfig(
+            jobs=[job],
+            packages={"package": CommonPackageConfig()},
+        ),
+        job_config=job,
+        project=flexmock(),
+        metadata=flexmock(pr_id=None),
+        db_project_event=flexmock()
+        .should_receive("get_project_event_object")
+        .and_return(flexmock(job_config_trigger_type=JobConfigTriggerType.pull_request))
+        .mock(),
+        build_targets_override=build_targets_override,
+    )
+    flexmock(CoprHelper).should_receive("get_valid_build_targets").with_args(
+        "fedora-41-x86_64",
+        default=None,
+    ).and_return({"fedora-41-x86_64"})
+
+    assert copr_build_helper.build_targets == expected_targets
+
+
+@pytest.mark.parametrize(
     "jobs,job_config_trigger_type,build_targets_override,tests_targets_override,test_targets",
     [
         pytest.param(
