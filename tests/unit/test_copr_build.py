@@ -24,7 +24,7 @@ from packit.config import (
     JobType,
     PackageConfig,
 )
-from packit.config.aliases import Distro
+from packit.config.aliases import Distro, get_build_targets
 from packit.copr_helper import CoprHelper
 from packit.exceptions import (
     PackitCoprProjectException,
@@ -37,6 +37,7 @@ from packit_service.constants import (
     DASHBOARD_JOBS_TESTING_FARM_PATH,
     DEFAULT_RETRY_LIMIT,
     DEFAULT_RETRY_LIMIT_OUTAGE,
+    DOCS_TESTING_FARM,
 )
 from packit_service.events import (
     github,
@@ -68,6 +69,7 @@ from packit_service.worker.monitoring import Pushgateway
 from packit_service.worker.parser import Parser
 from packit_service.worker.reporting import (
     BaseCommitStatus,
+    StatusReporter,
     StatusReporterGithubChecks,
 )
 from packit_service.worker.tasks import TaskWithRetry
@@ -1183,3 +1185,287 @@ def test_copr_build_end_skips_reporting_for_superseded_build():
     result = CoprBuildEndHandler._run(handler)
     assert not result["success"]
     assert result["details"]["msg"] == "RPMs failed to be built."
+
+
+def _build_helper_with_jobs(github_pr_event, jobs, task=None):
+    db_project_object = flexmock(
+        job_config_trigger_type=JobConfigTriggerType.pull_request,
+        id=123,
+        project_event_model_type=ProjectEventModelType.pull_request,
+    )
+    helper = build_helper(
+        event=github_pr_event,
+        jobs=jobs,
+        db_project_event=flexmock(id=123)
+        .should_receive("get_project_event_object")
+        .and_return(db_project_object)
+        .mock(),
+        task=task,
+    )
+    helper._srpm_model = flexmock(id=1)
+    return helper
+
+
+@pytest.mark.parametrize("sync_test_job_statuses_with_builds", [False, True])
+@pytest.mark.parametrize(
+    "jobs,expected_test_states,expected_unmatched_checks",
+    [
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["rhel-9-x86_64", "rhel-10-x86_64"],
+                            use_internal_tf=True,
+                        ),
+                    },
+                ),
+            ],
+            [],
+            {"testing-farm:rhel-9-x86_64", "testing-farm:rhel-10-x86_64"},
+            id="complete_mismatch",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "epel-9-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "rhel-9-x86_64"],
+                        ),
+                    },
+                ),
+            ],
+            ["testing-farm:fedora-40-x86_64"],
+            {"testing-farm:rhel-9-x86_64"},
+            id="partial_mismatch",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["epel-9-x86_64", "epel-10-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets={
+                                "epel-9-x86_64": {"distros": ["rhel-9"]},
+                                "epel-10-x86_64": {"distros": ["rhel-10"]},
+                            },
+                            use_internal_tf=True,
+                        ),
+                    },
+                ),
+            ],
+            ["testing-farm:rhel-10-x86_64", "testing-farm:rhel-9-x86_64"],
+            set(),
+            id="valid_distros_mapping",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            identifier="fedora",
+                            _targets=["fedora-40-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.copr_build,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            identifier="epel",
+                            _targets=["epel-9-x86_64"],
+                        ),
+                    },
+                ),
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
+                            _targets=["fedora-40-x86_64", "epel-9-x86_64"],
+                        ),
+                    },
+                ),
+            ],
+            ["testing-farm:fedora-40-x86_64"],
+            set(),
+            id="multiple_copr_build_jobs",
+        ),
+    ],
+)
+def test_report_running_build_and_test_on_build_submission_unmatched_targets(
+    github_pr_event,
+    sync_test_job_statuses_with_builds,
+    jobs,
+    expected_test_states,
+    expected_unmatched_checks,
+):
+    jobs[0].sync_test_job_statuses_with_builds = sync_test_job_statuses_with_builds
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    helper = _build_helper_with_jobs(github_pr_event, jobs)
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    helper.report_running_build_and_test_on_build_submission("copr-url")
+
+    build_calls = [
+        call
+        for call in reported
+        if isinstance(call["check_names"], list)
+        and all(name.startswith("rpm-build:") for name in call["check_names"])
+    ]
+    assert len(build_calls) == 1
+    assert build_calls[0]["state"] == BaseCommitStatus.running
+
+    test_pending_calls = [
+        call
+        for call in reported
+        if isinstance(call["check_names"], list)
+        and all(name.startswith("testing-farm:") for name in call["check_names"])
+    ]
+    if expected_test_states:
+        assert len(test_pending_calls) == 1
+        assert test_pending_calls[0]["check_names"] == expected_test_states
+        assert test_pending_calls[0]["state"] == (
+            BaseCommitStatus.running
+            if sync_test_job_statuses_with_builds
+            else BaseCommitStatus.pending
+        )
+    else:
+        assert test_pending_calls == []
+
+    unmatched_calls = [call for call in reported if isinstance(call["check_names"], str)]
+    assert {call["check_names"] for call in unmatched_calls} == expected_unmatched_checks
+    for call in unmatched_calls:
+        assert call["state"] == BaseCommitStatus.error
+        assert call["url"] == DOCS_TESTING_FARM
+        assert "does not match any build chroot." in call["description"]
+
+
+def test_sync_statuses_with_builds_and_submit_error_keep_unmatched_error(github_pr_event):
+    jobs = [
+        JobConfig(
+            type=JobType.copr_build,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["fedora-40-x86_64"],
+                    sync_test_job_statuses_with_builds=True,
+                ),
+            },
+        ),
+        JobConfig(
+            type=JobType.tests,
+            trigger=JobConfigTriggerType.pull_request,
+            packages={
+                "package": CommonPackageConfig(
+                    _targets=["fedora-40-x86_64", "rhel-9-x86_64"],
+                ),
+            },
+        ),
+    ]
+    flexmock(CoprHelper, get_valid_build_targets=get_build_targets)
+    task = flexmock()
+    task.should_receive("is_last_try").and_return(True)
+    helper = _build_helper_with_jobs(github_pr_event, jobs, task=task)
+    helper.pushgateway = flexmock(
+        copr_build_not_submitted_time=flexmock(
+            labels=lambda **kwargs: flexmock(observe=lambda _: None),
+        ),
+    )
+
+    reported = []
+    flexmock(StatusReporter).should_receive("report").replace_with(
+        lambda **kwargs: reported.append(kwargs),
+    )
+
+    helper.report_status_to_all(
+        description="SRPM build is in progress...",
+        state=BaseCommitStatus.running,
+        url="/jobs/srpm/1",
+    )
+    assert [call["check_names"] for call in reported] == [
+        ["rpm-build:fedora-40-x86_64"],
+        ["testing-farm:fedora-40-x86_64"],
+    ]
+
+    reported.clear()
+    srpm_model = helper._srpm_model
+    srpm_model.should_receive("set_status").with_args(BuildStatus.error).once()
+    build_target = flexmock()
+    build_target.should_receive("set_status").with_args(BuildStatus.error).once()
+    group = flexmock(grouped_targets=[build_target])
+    flexmock(packit_service.worker.helpers.build.copr_build.sentry_integration).should_receive(
+        "send_to_sentry",
+    ).once()
+
+    result = helper.handle_build_submit_error(group, RuntimeError("boom"))
+    assert not result["success"]
+    assert reported == [
+        {
+            "description": "Submit of the build failed: boom",
+            "state": BaseCommitStatus.error,
+            "url": "",
+            "check_names": ["rpm-build:fedora-40-x86_64"],
+            "markdown_content": None,
+            "links_to_external_services": None,
+            "update_feedback_time": None,
+        },
+        {
+            "description": "Submit of the build failed: boom",
+            "state": BaseCommitStatus.error,
+            "url": "",
+            "check_names": ["testing-farm:fedora-40-x86_64"],
+            "markdown_content": None,
+            "links_to_external_services": None,
+            "update_feedback_time": None,
+        },
+        {
+            "description": "Test target 'rhel-9-x86_64' does not match any build chroot.",
+            "state": BaseCommitStatus.error,
+            "url": DOCS_TESTING_FARM,
+            "check_names": "testing-farm:rhel-9-x86_64",
+            "markdown_content": reported[2]["markdown_content"],
+            "links_to_external_services": None,
+            "update_feedback_time": None,
+        },
+    ]
+    assert "`fedora-40-x86_64`" in reported[2]["markdown_content"]

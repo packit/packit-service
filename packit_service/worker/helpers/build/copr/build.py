@@ -16,7 +16,7 @@ from ogr.parsing import parse_git_repo
 from ogr.services.github import GithubProject
 from ogr.services.gitlab import GitlabProject
 from packit.config import JobConfig, JobConfigTriggerType, JobType
-from packit.config.aliases import get_aliases
+from packit.config.aliases import DEFAULT_VERSION, get_aliases
 from packit.config.common_package_config import MockBootstrapSetup
 from packit.config.package_config import PackageConfig
 from packit.exceptions import (
@@ -303,6 +303,21 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
             default=None,
         )
 
+    def _valid_build_targets_for_job(self, build_job: JobConfig) -> set[str]:
+        """Return valid Copr build targets/chroots for the given build job configuration."""
+        if build_job == self.job_build:
+            return self.build_targets_all
+
+        targets = set(build_job.targets)
+        if not targets and (build_job.owner or build_job.project):
+            owner = self.job_owner_for_job_config(build_job)
+            project = build_job.project or self.default_project_name
+            targets.update(self.api.copr_helper.get_chroots(owner=owner, project=project))
+        return self.api.copr_helper.get_valid_build_targets(
+            *(targets or {DEFAULT_VERSION}),
+            default=None,
+        )
+
     def build_targets_for_test_job_all(self, job: JobConfig):
         return self.api.copr_helper.get_valid_build_targets(
             *self.configured_targets_for_tests_job(job),
@@ -575,6 +590,7 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
             ),
             url=url_for_tests,
         )
+        self.report_unmatched_test_targets()
 
     def run_copr_build(self) -> TaskResults:
         """
@@ -874,6 +890,7 @@ class CoprBuildJobHelper(BaseBuildJobHelper):
             state=BaseCommitStatus.error,
             description=f"Submit of the build failed: {ex}",
         )
+        self.report_unmatched_test_targets()
         self.monitor_not_submitted_copr_builds(
             len(self.build_targets),
             "submit_failure",

@@ -222,6 +222,7 @@ class TestingFarmHandler(
     def run_with_copr_builds(self, targets: list[str], failed: dict):
         targets_without_successful_builds = set()
         targets_with_builds = {}
+        all_build_targets: Optional[set[str]] = None
 
         for target in targets:
             if self.build_id:
@@ -254,8 +255,21 @@ class TestingFarmHandler(
                 BuildStatus.error,
             ):
                 targets_with_builds[target] = copr_build
-            else:
-                targets_without_successful_builds.add(chroot or target)
+                continue
+
+            if not copr_build and self.testing_farm_job_helper.job_build:
+                if all_build_targets is None:
+                    all_build_targets = self.testing_farm_job_helper.all_build_jobs_targets()
+                if chroot not in all_build_targets:
+                    self.testing_farm_job_helper.report_unmatched_test_target(
+                        target=target,
+                        build_target=chroot,
+                        test_job=self.job_config,
+                        configured_chroots=all_build_targets,
+                    )
+                    continue
+
+            targets_without_successful_builds.add(chroot or target)
 
         # Report targets missing successful build
         if targets_without_successful_builds:
