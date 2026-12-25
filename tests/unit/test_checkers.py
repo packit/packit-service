@@ -1302,7 +1302,7 @@ def test_run_condition(
         flexmock(source_project=checker.project)
     )
 
-    if clone_repos:
+    if command is not None and clone_repos:
         checker.packit_api._up = flexmock(
             local_project=flexmock(working_dir="cloned-distgit-repo")
             .should_receive("checkout_release")
@@ -1319,7 +1319,7 @@ def test_run_condition(
             .mock(),
             specfile=flexmock(expanded_version="1.2.3"),
         )
-    else:
+    elif command is not None:
         spec_file_content = (
             "Name: package\nVersion: 1.2.3\n"
             "Release: 1\nSummary: package\n"

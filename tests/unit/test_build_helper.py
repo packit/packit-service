@@ -22,7 +22,7 @@ from packit.utils.repo import RepositoryCache
 from packit_service.config import ServiceConfig
 from packit_service.constants import DOCS_TESTING_FARM
 from packit_service.models import ProjectEventModelType
-from packit_service.worker.helpers.build.copr_build import CoprBuildJobHelper
+from packit_service.worker.helpers.build.copr.build import CoprBuildJobHelper
 from packit_service.worker.helpers.build.koji_build import KojiBuildJobHelper
 
 # packit.config.aliases.get_aliases() return value example
@@ -1744,6 +1744,25 @@ def test_copr_build_and_test_targets_both_jobs_defined():
                     trigger=JobConfigTriggerType.pull_request,
                     packages={
                         "package": CommonPackageConfig(
+                            _targets={
+                                "epel-10-x86_64": {},
+                                "rhel+epel-10-x86_64": {},
+                            },
+                        ),
+                    },
+                ),
+            ],
+            "centos-stream-10-x86_64",
+            "epel-10-x86_64",
+            id="prefer_epel_over_rhel_epel",
+        ),
+        pytest.param(
+            [
+                JobConfig(
+                    type=JobType.tests,
+                    trigger=JobConfigTriggerType.pull_request,
+                    packages={
+                        "package": CommonPackageConfig(
                             _targets=["centos-stream-9-x86_64"],
                         ),
                     },
@@ -1827,6 +1846,16 @@ def test_copr_test_target2build_target(job_config, test_target, build_target):
         "epel-7-x86_64",
         default=None,
     ).and_return({"epel-7-x86_64"})
+    flexmock(CoprHelper).should_receive("get_valid_build_targets").with_args(
+        "epel-10-x86_64",
+        "rhel+epel-10-x86_64",
+        default=None,
+    ).and_return({"epel-10-x86_64", "rhel+epel-10-x86_64"})
+    flexmock(CoprHelper).should_receive("get_valid_build_targets").with_args(
+        "rhel+epel-10-x86_64",
+        "epel-10-x86_64",
+        default=None,
+    ).and_return({"epel-10-x86_64", "rhel+epel-10-x86_64"})
     assert testing_farm_helper.test_target2build_target(test_target) == build_target
 
 
